@@ -1,0 +1,12 @@
+std_msgs/Header header
+uint8 NOMINAL=0
+uint8 DEGRADED=1
+uint8 MRM=2
+uint8 MRC=3
+uint8 RECOVERY=4
+uint8 mode
+uint8 FC_NONE=0
+uint8 FC_SENSOR=1
+uint8 FC_COMMS=2
+uint8 fault_class
+string reason
