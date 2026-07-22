@@ -3,6 +3,7 @@
 #include <mrm_msgs/msg/ads_mode.hpp>
 #include <geometry_msgs/msg/twist.hpp>
 #include "mrm_mode_manager/mode_manager_fsm.hpp"
+#include <cmath>
 #include <map>
 #include <string>
 
@@ -16,6 +17,7 @@ class ModeManagerNode : public rclcpp::Node {
     sub_cmd_ = create_subscription<geometry_msgs::msg::Twist>(
         "/cmd", 10, [this](geometry_msgs::msg::Twist::SharedPtr c) {
           last_speed_ = c->linear.x;
+          cmd_received_ = true;
         });
   }
  private:
@@ -35,7 +37,7 @@ class ModeManagerNode : public rclcpp::Node {
     for (auto& [src, st] : latest_) {
       if (static_cast<int>(st) > static_cast<int>(worst)) { worst = st; fc = fc_of(src); }
     }
-    const bool stopped = std::abs(last_speed_) < stop_speed_eps_;
+    const bool stopped = cmd_received_ && std::abs(last_speed_) < stop_speed_eps_;
     fsm_.update(worst, fc, stopped);
     publish();
   }
@@ -49,6 +51,7 @@ class ModeManagerNode : public rclcpp::Node {
   mrm::ModeManagerFsm fsm_;
   std::map<std::string, mrm::HealthStatus> latest_;
   double last_speed_ = 0.0, stop_speed_eps_ = 0.05;
+  bool cmd_received_ = false;
   rclcpp::Publisher<mrm_msgs::msg::AdsMode>::SharedPtr pub_;
   rclcpp::Subscription<mrm_msgs::msg::Health>::SharedPtr sub_health_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr sub_cmd_;
