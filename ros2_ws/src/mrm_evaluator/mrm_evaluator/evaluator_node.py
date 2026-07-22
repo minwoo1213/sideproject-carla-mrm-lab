@@ -161,7 +161,14 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        # rclpy's default SIGINT handler (installed by rclpy.init()) already
+        # shuts the context down before this finally block runs when the
+        # process is launched under `ros2 launch` and receives SIGINT; a
+        # second unconditional rclpy.shutdown() then raises "rcl_shutdown
+        # already called" and the process exits non-zero. Guard with
+        # rclpy.ok() so a graceful SIGINT-driven exit is truly clean.
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":
