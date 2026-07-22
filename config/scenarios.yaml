@@ -1,0 +1,46 @@
+# Scripted fault scenarios for the M1 synthetic pipeline
+# (ros2_ws/src/mrm_bringup/launch/pipeline_synthetic.launch.py).
+#
+# Not auto-loaded by any node (no scenario-runner exists yet in M1) — this
+# documents the fault-injection timing contract used for manual scripted
+# runs and mirrored by the timing budget asserted in
+# ros2_ws/src/mrm_bringup/test/test_pipeline_e2e.py (settle 1.0s, then
+# assert MRM within ~2.0s of the injected DROP).
+#
+# Detection-time math (from config/monitor.yaml):
+#   safety_monitor tick_hz=20.0 -> tick period 0.05s
+#   lidar:  timeout_sec=0.2, consecutive_miss_threshold=3
+#           -> LOST declared ~timeout_sec + 3*tick_period ~= 0.35s after drop
+#   comms:  timeout_sec=0.5, consecutive_miss_threshold=3
+#           -> LOST declared ~timeout_sec + 3*tick_period ~= 0.65s after drop
+scenarios:
+  lidar_loss:
+    description: >
+      LiDAR input is dropped mid-run. safety_monitor detects LOST after
+      ~0.35s (see math above); mode_manager commits NOMINAL -> MRM on the
+      next /health tick (Task 3 MRM-commit rule: no reverting to
+      NOMINAL/DEGRADED once MRM is entered, even if LiDAR recovers).
+    inject:
+      target: lidar
+      action: DROP
+      at_sec: 1.5
+    expect:
+      nominal_settle_sec: 1.0   # observe AdsMode.NOMINAL before injecting
+      mrm_by_sec: 2.0           # observe AdsMode.MRM within this much wall time after inject
+
+  comms_loss:
+    description: >
+      Comms heartbeat is dropped mid-run. safety_monitor detects LOST after
+      ~0.65s; mode_manager commits to MRM with fault_class=FC_COMMS. The
+      arbiter's comms_continue_sec=2.0 deferred-stop window (config/arbiter.yaml)
+      then keeps commanding the nominal cruise speed for up to 2s after MRM
+      entry before braking — a time-based stand-in for the CARLA-integration
+      (M3) distance-to-safe-stop-point refinement. Not exercised by the T7
+      e2e gate, which asserts the LiDAR-loss path only.
+    inject:
+      target: comms
+      action: DROP
+      at_sec: 1.5
+    expect:
+      nominal_settle_sec: 1.0
+      mrm_by_sec: 2.5
