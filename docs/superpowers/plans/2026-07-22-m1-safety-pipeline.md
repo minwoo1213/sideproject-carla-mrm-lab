@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- **ROS2 distro: Humble** (Ubuntu 22.04). The pipeline runs in the `osrf/ros:humble-desktop` Docker container (see Prerequisites); it must NOT depend on ROS2 Jazzy.
+- **ROS2 distro: portable across Humble and Jazzy.** M1 is CARLA-free, so it is developed and tested on the workstation's **native Jazzy** (Humble is broken on this Ubuntu 24.04 host; Jazzy verified working 2026-07-22). Code MUST stay within the Humble∩Jazzy common rclcpp/rclpy API so it ports unchanged — Humble is required only at CARLA integration (M2/M3), which uses the `osrf/ros:humble-desktop` Docker container. Do NOT use Jazzy-only APIs.
 - **C++ standard: C++17.** Warnings-as-errors off for MVP, but code must compile clean under `-Wall -Wextra`.
 - **No magic numbers.** Every threshold (timeout, debounce N, max decel, max jerk, comms-continue duration, safe-stop point) is loaded from YAML in `config/`. Test code may hardcode values; node code may not.
 - **Pure logic ≠ ROS plumbing.** Decision classes (`HealthEvaluator`, `ModeManagerFsm`, `Arbiter`) contain zero ROS includes and are unit-tested without spinning a node.
@@ -21,23 +21,20 @@
 
 ---
 
-## Prerequisites (M0-lite: ROS2 Humble dev environment)
+## Prerequisites (M0-lite: ROS2 build environment)
 
-> This is a **runbook checklist**, not TDD. Do it once before Task 1. (Full CARLA M0 is a separate plan; M1 needs only a ROS2 Humble workspace.)
+> Runbook, not TDD. Do it once before Task 1.
 
-- [ ] Pull the dev image: `docker pull osrf/ros:humble-desktop`
-- [ ] Create a dev-container run script `carla/dev_shell.sh`:
+**Decision (2026-07-22, verified):** M1 is CARLA-free and distro-portable, so it is built and tested on the workstation's **native ROS2 Jazzy** (`/opt/ros/jazzy`), verified working (rclpy, rclcpp, sensor_msgs, ament_cmake_gtest/pytest, numpy all import/build). Native Humble is broken on this Ubuntu 24.04 host (python 3.12 ABI mismatch); the `osrf/ros:humble-desktop` Docker container is deferred to M2/M3 (CARLA integration), where the Humble-compatible DDS is actually required.
+
+- [ ] Open a clean Jazzy shell for all build/test commands:
   ```bash
-  #!/usr/bin/env bash
-  # ROS2 Humble dev shell with the repo mounted and host networking.
-  docker run -it --rm --network host \
-    -v "$(cd "$(dirname "$0")/.." && pwd)":/ws \
-    -w /ws osrf/ros:humble-desktop bash
+  source /opt/ros/jazzy/setup.bash
+  cd ~/projects/carla-mrm-lab/ros2_ws
   ```
-  `chmod +x carla/dev_shell.sh`
-- [ ] Inside the container, confirm: `source /opt/ros/humble/setup.bash && ros2 doctor --report | head` runs without error.
-- [ ] Confirm `colcon`, `python3 -c "import numpy"` are available (install `python3-numpy`, `python3-colcon-common-extensions` in the image or a derived Dockerfile if missing).
-- [ ] All subsequent `colcon`/`ros2` commands in this plan run **inside this container**, from `/ws`, after `source /opt/ros/humble/setup.bash` (and `source install/setup.bash` once built).
+  (Do NOT source Humble in the same shell — mixing the two pollutes PYTHONPATH and breaks rclpy.)
+- [ ] Verify once: `ros2 doctor --report >/dev/null 2>&1; python3 -c "import rclpy, numpy" && echo OK`.
+- [ ] The plan's task commands say `/ws/ros2_ws` (the container mount path); on native Jazzy substitute the real path `~/projects/carla-mrm-lab/ros2_ws`. After the first build, also `source install/setup.bash`.
 
 ---
 
