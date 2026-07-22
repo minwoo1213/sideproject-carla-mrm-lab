@@ -1,0 +1,26 @@
+# ROS2 / colcon
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Go
+/agent/bin/
+/backend/bin/
+*.test
+
+# rosbag2 recordings & episode outputs (large / regenerated)
+*.db3
+rosbag2_*/
+reports/
+*.mcap
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
