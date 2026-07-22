@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>mrm_mode_manager</name>
+  <version>0.1.0</version>
+  <description>ADS mode manager with MRM-commit safety state machine</description>
+  <maintainer email="mwcha@movensys.com">Minwoo Cha</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>mrm_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+</package>
