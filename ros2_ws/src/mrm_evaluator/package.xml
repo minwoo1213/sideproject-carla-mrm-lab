@@ -10,11 +10,9 @@
   <buildtool_depend>ament_python</buildtool_depend>
 
   <exec_depend>rclpy</exec_depend>
-  <exec_depend>std_msgs</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>mrm_msgs</exec_depend>
   <exec_depend>numpy</exec_depend>
-  <exec_depend>ros2launch</exec_depend>
 
   <test_depend>pytest</test_depend>
 

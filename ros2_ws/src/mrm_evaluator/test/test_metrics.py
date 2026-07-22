@@ -14,10 +14,10 @@ def test_peak_decel_is_max_negative_slope_magnitude():
     assert abs(peak_decel(t, v) - 3.0) < 1e-6
 
 
-def test_peak_jerk_nonnegative():
+def test_peak_jerk_matches_expected_value():
     t = np.array([0.0, 0.1, 0.2, 0.3])
-    v = np.array([8.0, 8.0, 6.0, 6.0])
-    assert peak_jerk(t, v) >= 0.0
+    v = np.array([8.0, 8.0, 6.0, 6.0])          # accel=[0,-20,0] -> jerk=[-200,200]
+    assert abs(peak_jerk(t, v) - 200.0) < 1e-6
 
 
 def test_verdict_justified_when_lost_precedes_mrm():

@@ -1,6 +1,5 @@
 """MRM Evaluator Node - records episode data and computes evaluation metrics."""
 import json
-import os
 import subprocess
 from datetime import datetime
 from pathlib import Path
@@ -8,24 +7,28 @@ from pathlib import Path
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import String
-from geometry_msgs.msg import TwistStamped
+from geometry_msgs.msg import Twist
+from mrm_msgs.msg import AdsMode, Health
 
 from mrm_evaluator.metrics import time_to_stop, peak_decel, peak_jerk, mrm_trip_verdict
+
+MODE_NAMES = {0: "NOMINAL", 1: "DEGRADED", 2: "MRM", 3: "MRC", 4: "RECOVERY"}
+HEALTH_NAMES = {0: "OK", 1: "SUSPECT", 2: "LOST"}
 
 
 class EvaluatorNode(Node):
     """Records rosbag2 and computes MRM episode metrics."""
 
-    def __init__(self):
+    def __init__(self, **kwargs):
         """Initialize the evaluator node."""
-        super().__init__("mrm_evaluator")
+        super().__init__("mrm_evaluator", **kwargs)
 
-        # Data buffers
-        self.times = []
+        self.declare_parameter("record_bag", True)
+
+        # Data buffers: lists of (t, value) tuples
         self.speeds = []
         self.modes = []
-        self.health_states = []
+        self.healths = []
 
         # Rosbag2 recording
         self.report_dir = Path.home() / "mrm_reports"
@@ -35,17 +38,16 @@ class EvaluatorNode(Node):
         self.episode_dir.mkdir(parents=True, exist_ok=True)
 
         self.bag_process = None
-        self._start_rosbag_recording()
+        if self.get_parameter("record_bag").value:
+            self._start_rosbag_recording()
 
         # Subscriptions
+        self.create_subscription(Twist, "/cmd", self._on_cmd, qos_profile=10)
         self.create_subscription(
-            TwistStamped, "/cmd", self._on_cmd, qos_profile_sensor_data=1
+            AdsMode, "/ads_mode", self._on_mode, qos_profile=10
         )
         self.create_subscription(
-            String, "/ads_mode", self._on_mode, qos_profile_sensor_data=1
-        )
-        self.create_subscription(
-            String, "/health", self._on_health, qos_profile_sensor_data=1
+            Health, "/health", self._on_health, qos_profile=10
         )
 
         self.get_logger().info(f"Evaluator initialized. Reports: {self.episode_dir}")
@@ -63,39 +65,64 @@ class EvaluatorNode(Node):
         except Exception as e:
             self.get_logger().error(f"Failed to start rosbag2: {e}")
 
-    def _on_cmd(self, msg: TwistStamped):
+    def _on_cmd(self, msg: Twist):
         """Record command velocity (speed is linear.x)."""
-        t = msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9
-        speed = msg.twist.linear.x
-        self.times.append(t)
-        self.speeds.append(speed)
+        t = self.get_clock().now().nanoseconds * 1e-9
+        self.speeds.append((t, msg.linear.x))
 
-    def _on_mode(self, msg: String):
+    def _on_mode(self, msg: AdsMode):
         """Record ADS mode."""
-        t = self.get_clock().now().nanoseconds / 1e9
-        self.modes.append(msg.data)
+        t = self.get_clock().now().nanoseconds * 1e-9
+        mode_name = MODE_NAMES.get(msg.mode, "UNKNOWN")
+        self.modes.append((t, mode_name))
 
-    def _on_health(self, msg: String):
+    def _on_health(self, msg: Health):
         """Record health state."""
-        t = self.get_clock().now().nanoseconds / 1e9
-        self.health_states.append(msg.data)
+        t = self.get_clock().now().nanoseconds * 1e-9
+        health_name = HEALTH_NAMES.get(msg.status, "UNKNOWN")
+        self.healths.append((t, health_name))
+
+    def _build_verdict_series(self):
+        """Build index-aligned mode/health series for mrm_trip_verdict.
+
+        The mode and health topics don't publish 1:1, so for each mode
+        sample we look up the most-recent health sample at-or-before that
+        mode sample's timestamp (default "OK" if none seen yet).
+        """
+        sorted_modes = sorted(self.modes, key=lambda item: item[0])
+        sorted_healths = sorted(self.healths, key=lambda item: item[0])
+
+        mode_series = [name for (_, name) in sorted_modes]
+
+        health_series = []
+        h_idx = 0
+        last_health = "OK"
+        for mode_t, _ in sorted_modes:
+            while h_idx < len(sorted_healths) and sorted_healths[h_idx][0] <= mode_t:
+                last_health = sorted_healths[h_idx][1]
+                h_idx += 1
+            health_series.append(last_health)
+
+        return mode_series, health_series
 
     def _compute_and_save_report(self):
         """Compute metrics and save report.json."""
-        if not self.times or not self.speeds:
+        if not self.speeds:
             self.get_logger().warn("No data collected; skipping report")
             return
 
-        times_arr = np.array(self.times)
-        speeds_arr = np.array(self.speeds)
+        sorted_speeds = sorted(self.speeds, key=lambda item: item[0])
+        times_arr = np.array([t for t, _ in sorted_speeds])
+        speeds_arr = np.array([v for _, v in sorted_speeds])
 
         ttl = time_to_stop(times_arr, speeds_arr)
         decel = peak_decel(times_arr, speeds_arr)
         jerk = peak_jerk(times_arr, speeds_arr)
-        verdict = mrm_trip_verdict(self.modes, self.health_states)
+
+        mode_series, health_series = self._build_verdict_series()
+        verdict = mrm_trip_verdict(mode_series, health_series)
 
         report = {
-            "episode": self.episode_stamp,
             "time_to_stop": float(ttl) if not np.isnan(ttl) else None,
             "peak_decel": float(decel),
             "peak_jerk": float(jerk),
