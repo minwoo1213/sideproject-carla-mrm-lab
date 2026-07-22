@@ -1,0 +1,8 @@
+safety_monitor:
+  ros__parameters:
+    tick_hz: 20.0
+    sources: ["lidar", "comms"]
+    lidar.timeout_sec: 0.2
+    lidar.consecutive_miss_threshold: 3
+    comms.timeout_sec: 0.5
+    comms.consecutive_miss_threshold: 3
