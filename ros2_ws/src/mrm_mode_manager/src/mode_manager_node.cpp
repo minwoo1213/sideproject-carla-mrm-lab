@@ -7,6 +7,29 @@
 #include <map>
 #include <string>
 
+// Compile-time lock: mrm::AdsMode / mrm::FaultClass are plain enums that get
+// static_cast<uint8_t>'d onto the wire as mrm_msgs::msg::AdsMode fields (see
+// publish() below). If either enum's ordering/values ever drift from the
+// message's constants, these fail to compile instead of silently corrupting
+// the safety-critical mode/fault-class encoding at runtime.
+static_assert(static_cast<uint8_t>(mrm::AdsMode::NOMINAL) == mrm_msgs::msg::AdsMode::NOMINAL,
+              "mrm::AdsMode::NOMINAL must match mrm_msgs::msg::AdsMode::NOMINAL");
+static_assert(static_cast<uint8_t>(mrm::AdsMode::DEGRADED) == mrm_msgs::msg::AdsMode::DEGRADED,
+              "mrm::AdsMode::DEGRADED must match mrm_msgs::msg::AdsMode::DEGRADED");
+static_assert(static_cast<uint8_t>(mrm::AdsMode::MRM) == mrm_msgs::msg::AdsMode::MRM,
+              "mrm::AdsMode::MRM must match mrm_msgs::msg::AdsMode::MRM");
+static_assert(static_cast<uint8_t>(mrm::AdsMode::MRC) == mrm_msgs::msg::AdsMode::MRC,
+              "mrm::AdsMode::MRC must match mrm_msgs::msg::AdsMode::MRC");
+static_assert(static_cast<uint8_t>(mrm::AdsMode::RECOVERY) == mrm_msgs::msg::AdsMode::RECOVERY,
+              "mrm::AdsMode::RECOVERY must match mrm_msgs::msg::AdsMode::RECOVERY");
+
+static_assert(static_cast<uint8_t>(mrm::FaultClass::NONE) == mrm_msgs::msg::AdsMode::FC_NONE,
+              "mrm::FaultClass::NONE must match mrm_msgs::msg::AdsMode::FC_NONE");
+static_assert(static_cast<uint8_t>(mrm::FaultClass::SENSOR) == mrm_msgs::msg::AdsMode::FC_SENSOR,
+              "mrm::FaultClass::SENSOR must match mrm_msgs::msg::AdsMode::FC_SENSOR");
+static_assert(static_cast<uint8_t>(mrm::FaultClass::COMMS) == mrm_msgs::msg::AdsMode::FC_COMMS,
+              "mrm::FaultClass::COMMS must match mrm_msgs::msg::AdsMode::FC_COMMS");
+
 class ModeManagerNode : public rclcpp::Node {
  public:
   ModeManagerNode() : rclcpp::Node("mode_manager") {

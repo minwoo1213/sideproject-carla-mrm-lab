@@ -21,5 +21,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_health_evaluator test/test_health_evaluator.cpp)
   target_link_libraries(test_health_evaluator health_evaluator)
+
+  find_package(launch_testing_ament_cmake REQUIRED)
+  add_launch_test(test/test_monitor_yaml_params.py)
 endif()
 ament_package()

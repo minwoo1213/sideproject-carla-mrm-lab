@@ -24,14 +24,18 @@ class EvaluatorNode(Node):
         super().__init__("mrm_evaluator", **kwargs)
 
         self.declare_parameter("record_bag", True)
+        self.declare_parameter("output_dir", "reports")
 
         # Data buffers: lists of (t, value) tuples
         self.speeds = []
         self.modes = []
         self.healths = []
 
-        # Rosbag2 recording
-        self.report_dir = Path.home() / "mrm_reports"
+        # Rosbag2 recording. output_dir is repo/cwd-relative by default
+        # ("reports"), matching the .gitignore'd reports/ convention used by
+        # the M1 plan's verification (`ls reports/*/report.json`); pass an
+        # absolute path via the output_dir parameter to override.
+        self.report_dir = Path(self.get_parameter("output_dir").value)
         self.report_dir.mkdir(parents=True, exist_ok=True)
         self.episode_stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.episode_dir = self.report_dir / self.episode_stamp
