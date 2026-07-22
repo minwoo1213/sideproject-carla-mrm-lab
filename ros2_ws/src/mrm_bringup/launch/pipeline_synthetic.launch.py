@@ -59,7 +59,8 @@ _CONFIG_DIR = _resolve_config_dir(__file__)
 MONITOR_YAML = os.path.join(_CONFIG_DIR, 'monitor.yaml')
 ARBITER_YAML = os.path.join(_CONFIG_DIR, 'arbiter.yaml')
 for _path in (MONITOR_YAML, ARBITER_YAML):
-    assert os.path.isfile(_path), f'expected ROS params file at {_path}'
+    if not os.path.isfile(_path):
+        raise RuntimeError(f'expected ROS params file at {_path}')
 
 
 def _resolve_executable(package: str, executable: str) -> str:
