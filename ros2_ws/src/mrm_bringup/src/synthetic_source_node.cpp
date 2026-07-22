@@ -1,0 +1,53 @@
+#include <rclcpp/rclcpp.hpp>
+#include <sensor_msgs/msg/point_cloud2.hpp>
+#include <mrm_msgs/msg/heartbeat.hpp>
+#include <geometry_msgs/msg/twist.hpp>
+
+using namespace std::chrono_literals;
+
+// Stand-in for CARLA + the (not-yet-built, M2/M3) remote autopilot: publishes
+// a steady LiDAR presence signal, comms heartbeat, and nominal cruise command
+// so the safety pipeline (Tasks 1-6) can be exercised without CARLA.
+class SyntheticSourceNode : public rclcpp::Node {
+ public:
+  SyntheticSourceNode() : rclcpp::Node("synthetic_source") {
+    pub_lidar_ = create_publisher<sensor_msgs::msg::PointCloud2>("/carla/lidar", 10);
+    pub_comms_ = create_publisher<mrm_msgs::msg::Heartbeat>("/carla/comms_heartbeat", 10);
+    pub_cmd_nominal_ = create_publisher<geometry_msgs::msg::Twist>("/cmd_nominal", 10);
+
+    timer_lidar_ = create_wall_timer(100ms, [this]() { publish_lidar(); });  // 10 Hz
+    timer_comms_ = create_wall_timer(200ms, [this]() { publish_comms(); });  // 5 Hz
+    timer_cmd_ = create_wall_timer(50ms, [this]() { publish_cmd(); });       // 20 Hz
+  }
+
+ private:
+  void publish_lidar() {
+    sensor_msgs::msg::PointCloud2 m;
+    m.header.stamp = now();
+    m.header.frame_id = "lidar";
+    pub_lidar_->publish(m);
+  }
+  void publish_comms() {
+    mrm_msgs::msg::Heartbeat m;
+    m.header.stamp = now();
+    m.seq = comms_seq_++;
+    pub_comms_->publish(m);
+  }
+  void publish_cmd() {
+    geometry_msgs::msg::Twist m;
+    m.linear.x = 8.0;
+    pub_cmd_nominal_->publish(m);
+  }
+  uint32_t comms_seq_ = 0;
+  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub_lidar_;
+  rclcpp::Publisher<mrm_msgs::msg::Heartbeat>::SharedPtr pub_comms_;
+  rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr pub_cmd_nominal_;
+  rclcpp::TimerBase::SharedPtr timer_lidar_, timer_comms_, timer_cmd_;
+};
+
+int main(int argc, char** argv) {
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<SyntheticSourceNode>());
+  rclcpp::shutdown();
+  return 0;
+}

@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>mrm_bringup</name>
+  <version>0.1.0</version>
+  <description>Synthetic source node + launch wiring for the full MRM safety pipeline, and the end-to-end LiDAR-loss integration test</description>
+  <maintainer email="mwcha@movensys.com">Minwoo Cha</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <depend>rclcpp</depend>
+  <depend>sensor_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>mrm_msgs</depend>
+  <exec_depend>mrm_fault_injector</exec_depend>
+  <exec_depend>mrm_safety_monitor</exec_depend>
+  <exec_depend>mrm_mode_manager</exec_depend>
+  <exec_depend>mrm_arbiter</exec_depend>
+  <exec_depend>mrm_evaluator</exec_depend>
+  <test_depend>launch_testing_ament_cmake</test_depend>
+  <test_depend>launch</test_depend>
+  <test_depend>launch_ros</test_depend>
+  <test_depend>launch_testing</test_depend>
+  <test_depend>launch_testing_ros</test_depend>
+  <test_depend>rclpy</test_depend>
+</package>
