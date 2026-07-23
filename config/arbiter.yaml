@@ -1,0 +1,6 @@
+arbiter:
+  ros__parameters:
+    max_decel: 3.0
+    max_jerk: 5.0
+    comms_continue_sec: 2.0
+    control_hz: 20.0

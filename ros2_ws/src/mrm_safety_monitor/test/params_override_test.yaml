@@ -1,0 +1,11 @@
+# Test-only params override, used by test_monitor_yaml_params.py to prove
+# that a YAML params file actually overrides safety_monitor_node's
+# declare_parameter() defaults (rather than the node silently falling back
+# to its defaults, which config/monitor.yaml's real values would mask since
+# they happen to match the defaults). 0.777 is intentionally off-default
+# (declare_parameter default and the shipped config/monitor.yaml value are
+# both 0.2) so a live-parameter readback can only pass if the YAML file was
+# genuinely applied.
+safety_monitor:
+  ros__parameters:
+    lidar.timeout_sec: 0.777
