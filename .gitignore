@@ -12,6 +12,7 @@ venv/
 # Go
 /agent/bin/
 /backend/bin/
+remote_ops/bin/
 *.test
 
 # rosbag2 recordings & episode outputs (large / regenerated)
