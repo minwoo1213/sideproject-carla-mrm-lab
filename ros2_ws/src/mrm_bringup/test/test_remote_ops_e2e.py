@@ -32,7 +32,7 @@ import launch_testing
 import launch_testing.actions
 import rclpy
 from ament_index_python.packages import get_package_share_directory
-from mrm_msgs.msg import AdsMode
+from mrm_msgs.msg import AdsMode, Heartbeat
 from rclpy.node import Node
 
 # How long to wait for the mock-backend OS process to appear (via /proc
@@ -52,6 +52,20 @@ _SETTLE_S = 1.2
 # (~0.15s) puts the real worst case at well under 1.5s; 2.5s leaves
 # generous headroom without being so loose it would mask a real regression.
 _POST_KILL_DEADLINE_S = 2.5
+
+# Minimum number of /comms_heartbeat seq increments this test requires to
+# have been observed during the _SETTLE_S window, to prove that the
+# settle-window NOMINAL reading (below) reflects REAL pulses having flowed
+# all the way backend -> agent -> UDS -> bridge -> /comms_heartbeat, and not
+# merely safety_monitor's own startup grace (it seeds last_comms_=now() at
+# construction, so it reads "healthy" for its first comms.timeout_sec=0.5s
+# even with zero heartbeats -- a fully-broken chain would false-pass without
+# this check). The bridge publishes at publish_rate_hz=20Hz once the chain
+# is genuinely alive, so 1.2s of real settle time yields up to ~24 ticks;
+# requiring only 10 leaves generous headroom for discovery/connect latency
+# at the start of the settle window while still being far more than the
+# ~0 ticks a broken chain would produce.
+_MIN_HEARTBEAT_SEQ_ADVANCE_DURING_SETTLE = 10
 
 
 def _find_remote_ops_dir(start_file: str) -> str:
@@ -178,6 +192,16 @@ class TestRemoteOpsE2E(unittest.TestCase):
         self.mode_msgs = []
         self.node.create_subscription(
             AdsMode, '/ads_mode', lambda m: self.mode_msgs.append(m), 10)
+        # Independent proof channel: /comms_heartbeat's seq is written by the
+        # real bridge_node ONLY while it is actively forwarding fresh UDS
+        # pulses (see bridge_node.py's _on_timer/FreshnessGate) -- so unlike
+        # /ads_mode (which a broken chain can also produce, via
+        # safety_monitor's own startup-grace false read), a rising seq here
+        # can only originate from the real backend -> agent -> UDS -> bridge
+        # chain actually running.
+        self.heartbeat_msgs = []
+        self.node.create_subscription(
+            Heartbeat, '/comms_heartbeat', lambda m: self.heartbeat_msgs.append(m), 10)
 
     def tearDown(self):
         self.node.destroy_node()
@@ -259,6 +283,44 @@ class TestRemoteOpsE2E(unittest.TestCase):
             AdsMode.NOMINAL, modes_before,
             f'pipeline never reported NOMINAL via the real remote-ops chain '
             f'(observed modes: {modes_before})')
+
+        # Reviewer-required gate: prove the settle-window NOMINAL reading
+        # above reflects REAL pulses having flowed through the entire real
+        # chain (backend -> agent -> UDS -> bridge -> /comms_heartbeat), not
+        # safety_monitor's own startup grace -- it seeds
+        # last_comms_=now() at construction, so on a FULLY-BROKEN chain (zero
+        # real heartbeats ever delivered) it would still read "healthy" for
+        # its first comms.timeout_sec=0.5s and could latch MRM as late as
+        # ~0.5s + 3-miss-debounce (~0.65s), which falls INSIDE this
+        # _SETTLE_S=1.2s window -- so both of the following would catch that
+        # false-pass even if the NOMINAL assertion above did not.
+        #
+        # Snapshotted here (before the kill) so post-kill silence on
+        # /comms_heartbeat (the bridge stops publishing once the pulse goes
+        # stale) cannot affect this settle-window-only proof.
+        heartbeat_seqs_during_settle = [m.seq for m in self.heartbeat_msgs]
+        self.assertTrue(
+            len(heartbeat_seqs_during_settle) >= 2,
+            f'received fewer than 2 /comms_heartbeat messages during the '
+            f'{_SETTLE_S}s settle window (observed: '
+            f'{heartbeat_seqs_during_settle}) -- cannot prove real pulses '
+            f'flowed backend -> agent -> UDS -> bridge')
+        seq_advance = heartbeat_seqs_during_settle[-1] - heartbeat_seqs_during_settle[0]
+        self.assertGreaterEqual(
+            seq_advance, _MIN_HEARTBEAT_SEQ_ADVANCE_DURING_SETTLE,
+            f'/comms_heartbeat seq only advanced by {seq_advance} during '
+            f'the {_SETTLE_S}s settle window (observed seqs: '
+            f'{heartbeat_seqs_during_settle}), expected >= '
+            f'{_MIN_HEARTBEAT_SEQ_ADVANCE_DURING_SETTLE} at '
+            f'publish_rate_hz=20 -- the real backend/agent/bridge chain is '
+            f'not actually delivering heartbeats')
+        self.assertNotIn(
+            AdsMode.MRM, modes_before,
+            f'pipeline reported MRM during the settle window, before the '
+            f'backend was even killed (observed modes: {modes_before}) -- '
+            f'a broken real chain would latch MRM by ~0.65s via '
+            f"safety_monitor's own startup-grace false read, which falls "
+            f'inside this {_SETTLE_S}s window')
 
         # Isolate the post-kill observation window.
         self.mode_msgs.clear()
