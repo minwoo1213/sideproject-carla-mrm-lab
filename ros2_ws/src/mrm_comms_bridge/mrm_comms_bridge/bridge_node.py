@@ -19,6 +19,7 @@ fresh pulse.
 import json
 import socket
 import threading
+import time
 from typing import Optional
 
 import rclpy
@@ -82,8 +83,12 @@ class CommsBridgeNode(Node):
         )
 
     def _now_s(self) -> float:
-        """Current time in seconds, from the node's own ROS clock."""
-        return self.get_clock().now().nanoseconds * 1e-9
+        """Current time in seconds, using monotonic clock (sim-time-safe).
+
+        Uses time.monotonic() instead of ROS clock to ensure freshness gate
+        works correctly even when use_sim_time:=true and simulation is paused.
+        """
+        return time.monotonic()
 
     def _on_timer(self):
         """Publish a Heartbeat iff the freshness gate says the pulse is fresh.
