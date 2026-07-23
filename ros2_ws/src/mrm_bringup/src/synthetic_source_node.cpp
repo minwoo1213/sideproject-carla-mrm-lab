@@ -12,12 +12,21 @@ class SyntheticSourceNode : public rclcpp::Node {
  public:
   SyntheticSourceNode() : rclcpp::Node("synthetic_source") {
     pub_lidar_ = create_publisher<sensor_msgs::msg::PointCloud2>("/carla/lidar", 10);
-    pub_comms_ = create_publisher<mrm_msgs::msg::Heartbeat>("/carla/comms_heartbeat", 10);
     pub_cmd_nominal_ = create_publisher<geometry_msgs::msg::Twist>("/cmd_nominal", 10);
 
     timer_lidar_ = create_wall_timer(100ms, [this]() { publish_lidar(); });  // 10 Hz
-    timer_comms_ = create_wall_timer(200ms, [this]() { publish_comms(); });  // 5 Hz
     timer_cmd_ = create_wall_timer(50ms, [this]() { publish_cmd(); });       // 20 Hz
+
+    // publish_comms (default true): preserves M1 behavior where this node is
+    // the sole synthetic comms source. The M2 remote-ops pipeline sets this
+    // false so the real mrm_comms_bridge is structurally the only possible
+    // /comms_heartbeat source, by construction -- no fault-injection DROP
+    // race against process startup/teardown ordering required.
+    const bool publish_comms_enabled = declare_parameter<bool>("publish_comms", true);
+    if (publish_comms_enabled) {
+      pub_comms_ = create_publisher<mrm_msgs::msg::Heartbeat>("/carla/comms_heartbeat", 10);
+      timer_comms_ = create_wall_timer(200ms, [this]() { publish_comms(); });  // 5 Hz
+    }
   }
 
  private:

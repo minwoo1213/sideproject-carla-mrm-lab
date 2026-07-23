@@ -12,18 +12,13 @@ launch is for exercising comms-loss in isolation). Comms health instead
 comes from the real Go agent + mock backend (Tasks 1-4) via the real Python
 bridge (Task 5).
 
-Why the permanent /inject DROP below is necessary (not optional): unlike
-LiDAR, synthetic_source_node's /carla/comms_heartbeat publisher is
-unconditional (it is the same node/process this launch already needs for
-/carla/lidar, and it has no parameter to disable just the comms timer), and
-fault_injector forwards /carla/comms_heartbeat -> /comms_heartbeat unless
-told to drop it. Left alone, that synthetic 5Hz stub would keep
-/comms_heartbeat "fresh" forever and completely mask the real agent/bridge
-chain being exercised here. So this launch reuses the *existing*
-fault-injection seam (mrm_msgs/InjectCmd, the same mechanism the M1 e2e test
-uses to drop LiDAR) to permanently suppress fault_injector's comms
-forwarding path at startup -- making bridge_node structurally the only
-possible source of /comms_heartbeat, by construction, not by convention.
+synthetic_source is launched with publish_comms=False (see
+synthetic_source_node.cpp's declare_parameter of the same name): its
+/carla/comms_heartbeat publisher and timer are never created in this
+pipeline, so bridge_node is structurally the only possible source of
+/comms_heartbeat, by construction -- no runtime fault-injection DROP (and
+no race against when that DROP lands relative to process startup/teardown)
+required.
 
 YAML param wiring: safety_monitor_node loads config/monitor.yaml, keyed
 'safety_monitor:' -- ROS 2 matches a YAML params file's top-level key
@@ -149,14 +144,6 @@ if not os.path.isfile(MONITOR_YAML):
 MOCK_BACKEND_BIN = _resolve_remote_ops_bin(__file__, 'mock-backend')
 REMOTE_OPS_AGENT_BIN = _resolve_remote_ops_bin(__file__, 'remote-ops-agent')
 
-# Installed alongside this launch file (CMakeLists installs the whole
-# launch/ directory), so it lives next to it in both the source tree and
-# the merge-install share tree.
-SUPPRESS_SYNTHETIC_COMMS_PY = os.path.join(
-    os.path.dirname(os.path.realpath(__file__)), 'suppress_synthetic_comms.py')
-if not os.path.isfile(SUPPRESS_SYNTHETIC_COMMS_PY):
-    raise RuntimeError(f'expected helper script at {SUPPRESS_SYNTHETIC_COMMS_PY}')
-
 
 def generate_launch_description() -> LaunchDescription:
     uds_path_arg = DeclareLaunchArgument(
@@ -191,20 +178,17 @@ def generate_launch_description() -> LaunchDescription:
         name='remote-ops-agent',
         output='screen')
 
+    # publish_comms=False: synthetic_source_node never creates its
+    # /carla/comms_heartbeat publisher/timer in this pipeline, so bridge_node
+    # is structurally the only possible source of /comms_heartbeat (see the
+    # module docstring above and synthetic_source_node.cpp's declare_parameter
+    # of the same name).
     synthetic_source = Node(
-        package='mrm_bringup', executable='synthetic_source_node', name='synthetic_source')
+        package='mrm_bringup', executable='synthetic_source_node', name='synthetic_source',
+        parameters=[{'publish_comms': False}])
 
     fault_injector = Node(
         package='mrm_fault_injector', executable='fault_injector_node', name='fault_injector')
-
-    # One-shot: permanently DROPs fault_injector's comms forwarding path so
-    # /comms_heartbeat is only ever populated by bridge_node (see
-    # suppress_synthetic_comms.py's docstring and this file's module
-    # docstring for why this is required, not optional).
-    suppress_synthetic_comms = ExecuteProcess(
-        cmd=['python3', SUPPRESS_SYNTHETIC_COMMS_PY],
-        name='suppress-synthetic-comms',
-        output='screen')
 
     # name= MUST be 'safety_monitor' to match config/monitor.yaml's top-level key.
     safety_monitor = Node(
@@ -229,7 +213,6 @@ def generate_launch_description() -> LaunchDescription:
         remote_ops_agent,
         synthetic_source,
         fault_injector,
-        suppress_synthetic_comms,
         safety_monitor,
         mode_manager,
         bridge_node,
