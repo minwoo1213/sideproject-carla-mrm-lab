@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"sync/atomic"
 	"time"
@@ -201,6 +202,60 @@ func readLine(r *bufio.Reader) (string, error) {
 		}
 		return "", err
 	}
+}
+
+// ReadRequest reads one newline-delimited JSON-RPC request from r, blocking
+// until a full line arrives, the peer closes the connection (io.EOF), or a
+// decode error occurs. It is the server-side counterpart to Call: the mock
+// backend (cmd/backend) uses it to read each incoming agent.register/
+// agent.heartbeat/agent.telemetry request without re-implementing this
+// package's newline/bufio line framing.
+func ReadRequest(r *bufio.Reader) (rpc.Request, error) {
+	line, err := readLine(r)
+	if err != nil {
+		return rpc.Request{}, err
+	}
+	var req rpc.Request
+	if err := json.Unmarshal([]byte(line), &req); err != nil {
+		return rpc.Request{}, fmt.Errorf("transport: decode request: %w", err)
+	}
+	return req, nil
+}
+
+// WriteResponse writes resp to w as a single newline-delimited JSON-RPC
+// line. It is the server-side counterpart to Call's response handling; the
+// mock backend uses it to reply to every request ReadRequest hands it.
+func WriteResponse(w io.Writer, resp rpc.Response) error {
+	data, err := json.Marshal(resp)
+	if err != nil {
+		return fmt.Errorf("transport: marshal response: %w", err)
+	}
+	data = append(data, '\n')
+	_, err = w.Write(data)
+	return err
+}
+
+// WriteNotification writes a JSON-RPC request with no id (a notification --
+// no reply is expected, e.g. remote.command) to w as a single
+// newline-delimited line. It is the backend-initiated counterpart to Call:
+// unlike Call it does not wait for, or expect, a response.
+func WriteNotification(w io.Writer, method string, params any) error {
+	var rawParams json.RawMessage
+	if params != nil {
+		b, err := json.Marshal(params)
+		if err != nil {
+			return fmt.Errorf("transport: marshal %s notification params: %w", method, err)
+		}
+		rawParams = b
+	}
+
+	data, err := json.Marshal(rpc.Request{JSONRPC: "2.0", Method: method, Params: rawParams})
+	if err != nil {
+		return fmt.Errorf("transport: marshal %s notification: %w", method, err)
+	}
+	data = append(data, '\n')
+	_, err = w.Write(data)
+	return err
 }
 
 // IsTimeout reports whether err is (or wraps) a net.Error whose Timeout()
