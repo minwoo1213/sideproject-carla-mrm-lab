@@ -26,3 +26,9 @@ reports/
 .idea/
 .DS_Store
 .superpowers/
+
+# CARLA client artifacts (large / extracted from image, not source)
+carla/*.whl
+carla/pyclient_examples/
+carla/.venv/
+carla/.venv-ros/
