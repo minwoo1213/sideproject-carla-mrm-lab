@@ -1,0 +1,39 @@
+# Canonical timing configuration for the M2 Remote Ops Agent pipeline
+# (remote_ops/cmd/agent, Task 3) and its mock backend (Task 4).
+#
+# This file is the single source of truth for the pipeline's cadence, but
+# it is consumed by Task 6's Python launch layer, NOT by the Go binary
+# itself: remote-ops-agent takes these same values as CLI flags only
+# (stdlib `flag` package, no YAML parsing in Go -- see cmd/agent/main.go).
+# The launch layer reads this file and forwards each value as the matching
+# `--flag`. Changing a value here has no effect until the launch wiring
+# that reads it is updated/re-run.
+#
+#   heartbeat_ms      -> --heartbeat-ms   how often the agent calls
+#                         agent.heartbeat once registered.
+#   lease_ms          -> --lease-ms       read deadline for
+#                         agent.register / agent.heartbeat acks; a
+#                         heartbeat not acked within lease_ms is a
+#                         timeout (see remote_ops/internal/session for
+#                         the resulting Connected -> Degraded ->
+#                         Disconnected transitions).
+#   base_backoff_ms   -> --base-backoff-ms  reconnect backoff after the
+#   max_backoff_ms    -> --max-backoff-ms   first lost connection
+#                         (exponential doubling, capped, no jitter --
+#                         see SM.Backoff).
+#   uds_path          -> --uds-path       Unix domain socket the agent
+#                         listens on and writes
+#                         {"type":"alive","seq":N,"ts_ns":T} NDJSON
+#                         pulses to -- and only to -- while its session
+#                         with the backend is Connected. The Python
+#                         bridge (a later task) connects to this socket
+#                         and forwards pulses into the ROS2 safety
+#                         pipeline (e.g. /comms_heartbeat); silence here
+#                         must be interpreted as comms loss, never
+#                         retried or filled in.
+remote_ops:
+  heartbeat_ms: 100
+  lease_ms: 300
+  base_backoff_ms: 200
+  max_backoff_ms: 2000
+  uds_path: /tmp/mrm_remote_ops.sock

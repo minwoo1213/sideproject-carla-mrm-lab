@@ -172,6 +172,13 @@ func (s *SM) State() State {
 // the state, and returns the Actions the caller must now perform. It is
 // pure aside from mutating s.state: given the same starting state and
 // event it always returns the same next state and actions.
+//
+// Handle is NOT concurrency-safe: it reads and mutates s.state with no
+// locking. Callers (the agent's event loop, in a later task) must invoke
+// Handle from a single goroutine only; if multiple goroutines need to feed
+// it events, they must serialize those calls themselves (e.g. by funneling
+// events through a channel that a single goroutine drains and calls Handle
+// with).
 func (s *SM) Handle(e Event) []Action {
 	next, actions := transition(s.state, e)
 	s.state = next
