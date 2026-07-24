@@ -11,13 +11,34 @@ using namespace std::chrono_literals;
 class SyntheticSourceNode : public rclcpp::Node {
  public:
   SyntheticSourceNode() : rclcpp::Node("synthetic_source") {
-    pub_lidar_ = create_publisher<sensor_msgs::msg::PointCloud2>("/carla/lidar", 10);
-    pub_comms_ = create_publisher<mrm_msgs::msg::Heartbeat>("/carla/comms_heartbeat", 10);
-    pub_cmd_nominal_ = create_publisher<geometry_msgs::msg::Twist>("/cmd_nominal", 10);
+    // publish_lidar / publish_cmd (default true): preserve M1/M2 behavior where
+    // this node emits the synthetic /carla/lidar and /cmd_nominal streams. The
+    // CARLA pipeline (M3) sets BOTH false so this node acts as a comms-ONLY stub
+    // (publish_comms=true), leaving the real carla_bridge_node as the sole
+    // source of /carla/lidar and /cmd_nominal -- mirrors how publish_comms
+    // already gates its publisher+timer.
+    const bool publish_lidar_enabled = declare_parameter<bool>("publish_lidar", true);
+    if (publish_lidar_enabled) {
+      pub_lidar_ = create_publisher<sensor_msgs::msg::PointCloud2>("/carla/lidar", 10);
+      timer_lidar_ = create_wall_timer(100ms, [this]() { publish_lidar(); });  // 10 Hz
+    }
 
-    timer_lidar_ = create_wall_timer(100ms, [this]() { publish_lidar(); });  // 10 Hz
-    timer_comms_ = create_wall_timer(200ms, [this]() { publish_comms(); });  // 5 Hz
-    timer_cmd_ = create_wall_timer(50ms, [this]() { publish_cmd(); });       // 20 Hz
+    const bool publish_cmd_enabled = declare_parameter<bool>("publish_cmd", true);
+    if (publish_cmd_enabled) {
+      pub_cmd_nominal_ = create_publisher<geometry_msgs::msg::Twist>("/cmd_nominal", 10);
+      timer_cmd_ = create_wall_timer(50ms, [this]() { publish_cmd(); });       // 20 Hz
+    }
+
+    // publish_comms (default true): preserves M1 behavior where this node is
+    // the sole synthetic comms source. The M2 remote-ops pipeline sets this
+    // false so the real mrm_comms_bridge is structurally the only possible
+    // /comms_heartbeat source, by construction -- no fault-injection DROP
+    // race against process startup/teardown ordering required.
+    const bool publish_comms_enabled = declare_parameter<bool>("publish_comms", true);
+    if (publish_comms_enabled) {
+      pub_comms_ = create_publisher<mrm_msgs::msg::Heartbeat>("/carla/comms_heartbeat", 10);
+      timer_comms_ = create_wall_timer(200ms, [this]() { publish_comms(); });  // 5 Hz
+    }
   }
 
  private:

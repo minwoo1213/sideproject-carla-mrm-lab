@@ -12,6 +12,7 @@ venv/
 # Go
 /agent/bin/
 /backend/bin/
+remote_ops/bin/
 *.test
 
 # rosbag2 recordings & episode outputs (large / regenerated)
@@ -25,3 +26,9 @@ reports/
 .idea/
 .DS_Store
 .superpowers/
+
+# CARLA client artifacts (large / extracted from image, not source)
+carla/*.whl
+carla/pyclient_examples/
+carla/.venv/
+carla/.venv-ros/
