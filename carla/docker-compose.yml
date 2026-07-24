@@ -1,0 +1,49 @@
+# Robust CARLA 0.9.16 server as a background service for the M3 pipeline / e2e.
+#
+# Why this file (vs `docker run -d`): if xvfb-run becomes PID 1 in a detached
+# container, CARLA dies while Xvfb lingers -> the container shows "Up" but the
+# RPC port never opens. `init: true` puts tini at PID 1, and the bash-wrapped
+# command keeps xvfb-run/CARLA as children, so a crash actually exits the
+# container instead of hanging half-alive. A healthcheck polls RPC :2000 so
+# `docker compose up -d --wait` blocks until CARLA is genuinely serving.
+#
+# Blackwell (RTX 5070 / UE4.26) fixes carried over from run_server.sh:
+#   VK_ICD_FILENAMES -> force the NVIDIA Vulkan ICD (else software/lavapipe)
+#   xvfb-run         -> real GPU render to a virtual display (no -RenderOffScreen)
+#   -norhithread     -> disable the RHI render-thread (kills the SIGSEGV race)
+#
+# Usage:
+#   docker compose -f carla/docker-compose.yml up -d --wait   # start, block until healthy
+#   docker compose -f carla/docker-compose.yml ps             # STATUS should be "healthy"
+#   docker compose -f carla/docker-compose.yml down            # stop + remove
+# RPC is on host ports 2000-2002 (host networking). Requires the image built once:
+#   docker build -t carla-mrm:0.9.16 carla/
+
+services:
+  carla:
+    image: carla-mrm:0.9.16
+    container_name: carla
+    init: true                 # tini as PID 1 (see header) — NOT xvfb-run
+    network_mode: host         # RPC 2000-2002 directly on the host
+    ipc: host
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: all
+      VK_ICD_FILENAMES: /etc/vulkan/icd.d/nvidia_icd.json
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    command:
+      - bash
+      - -lc
+      - "xvfb-run -a -s '-screen 0 1280x720x24' ./CarlaUE4.sh -quality-level=Low -norhithread -nosound"
+    healthcheck:
+      # Pure-bash TCP probe of the RPC port (the image has bash; no extra deps).
+      test: ["CMD-SHELL", "bash -lc 'exec 3<>/dev/tcp/127.0.0.1/2000' 2>/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12          # ~60s window after start_period
+      start_period: 20s    # first boot loads assets before RPC opens (~4s+ warm)
