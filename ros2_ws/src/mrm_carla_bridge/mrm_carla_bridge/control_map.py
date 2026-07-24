@@ -2,8 +2,8 @@
 
 No ROS, no CARLA, no I/O -- just the arithmetic that turns a commanded
 target speed and the vehicle's current speed into a throttle/brake/steer
-triple. Kept separate from the CARLA bridge node (added in a later task)
-so it is unit-testable without a running ROS graph or a CARLA server.
+triple. Kept separate from the CARLA bridge node so it is unit-testable
+without a running ROS graph or a CARLA server.
 """
 from __future__ import annotations
 

@@ -33,7 +33,6 @@ Determinism over a live physics sim (per the design + Codex robustness review):
     API), so a failing run can never leave the shared server sync-wedged for
     the next one -- independent of the bridge's own shutdown restore.
 """
-import math
 import os
 import socket
 import time
@@ -146,10 +145,19 @@ def _restore_carla_async(host: str = CARLA_HOST, port: int = CARLA_PORT) -> None
         pass
 
 
+# Probe CARLA ONCE at import time and reuse the result for BOTH the launch
+# decision (generate_test_description) and the skip decision (@skipUnless).
+# Probing twice invited a sub-second up->down race where the decorator decided
+# RUN while generate launched NOTHING -- the test methods would then run against
+# an empty graph and burn the full discovery timeout before failing spuriously.
+# One constant keeps the two decisions in lockstep.
+_CARLA_UP = _carla_up()
+
+
 def generate_test_description():
-    if not _carla_up():
+    if not _CARLA_UP:
         # No server: launch NOTHING (so no carla_bridge_node is spawned to crash
-        # against a dead endpoint). The test methods @skipUnless(_carla_up()) then
+        # against a dead endpoint). The test methods @skipUnless(_CARLA_UP) then
         # SKIP, and post-shutdown assertExitCodes([]) passes vacuously -- so the
         # suite stays 0-failures in CI where CARLA is absent.
         return launch.LaunchDescription([launch_testing.actions.ReadyToTest()])
@@ -172,7 +180,7 @@ def generate_test_description():
 
 
 @unittest.skipUnless(
-    _carla_up(), f'CARLA server not reachable on {CARLA_HOST}:{CARLA_PORT}')
+    _CARLA_UP, f'CARLA server not reachable on {CARLA_HOST}:{CARLA_PORT}')
 class TestCarlaE2E(unittest.TestCase):
     """Active test: runs while the real CARLA pipeline processes are alive."""
 

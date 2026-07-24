@@ -74,7 +74,7 @@ carla-mrm-lab/
 
 ### Task 2: Bridge node — CARLA client, tick owner, ego + LiDAR, pub/sub
 
-**Files:** Create `mrm_carla_bridge/bridge_node.py`; `setup.py` console_script `bridge_node`.
+**Files:** Create `mrm_carla_bridge/bridge_node.py`; `setup.py` console_script `carla_bridge_node` (named `carla_bridge_node`, not `bridge_node`, to avoid colliding with mrm_comms_bridge's `bridge_node` in the shared merge-install `bin/`).
 
 **Interfaces — Consumes:** `control_map.speed_to_control`; CARLA python API. **Produces:** the `bridge_node` that: connects `localhost:2000`; sets **synchronous mode** (`settings.synchronous_mode=True; settings.fixed_delta_seconds=0.05`) and a Traffic Manager in sync mode; spawns ego (`vehicle.*`) + a `sensor.lidar.ray_cast` attached to it; registers the LiDAR callback to stash the latest scan; runs a fixed-rate loop that OWNS `world.tick()`.
 
@@ -86,7 +86,7 @@ Each loop iteration (the tick owner):
 5. `rclpy.spin_once(timeout_sec=0)` (non-blocking) so callbacks (`/ads_mode`, `/cmd`) update state WITHOUT blocking the tick.
 
 - [ ] **Step 1:** implement `bridge_node.py` per above (guard all CARLA calls; on shutdown set `synchronous_mode=False`, destroy actors, and command a brake). Config via ROS params (`host`, `port`, `fixed_delta`, `kp`, `max_brake`, `target_speed`).
-- [ ] **Step 2: manual smoke** (CARLA server up via Task 0): `ros2 run mrm_carla_bridge bridge_node` → confirm `/carla/lidar` (`ros2 topic hz /carla/lidar`) and `/carla/ego_speed` publish, and the ego drives (autopilot) in the CARLA window.
+- [ ] **Step 2: manual smoke** (CARLA server up via Task 0): `ros2 run mrm_carla_bridge carla_bridge_node` → confirm `/carla/lidar` (`ros2 topic hz /carla/lidar`) and `/carla/ego_speed` publish, and the ego drives (autopilot) in the CARLA window.
 - [ ] **Step 3: commit** `feat(carla-bridge): sync-mode tick-owner node (ego+lidar, autopilot, /cmd override)`.
 
 *(No unit test for the node itself — the pure logic is in Task 1; node correctness is proven by the Task 4 e2e.)*

@@ -16,7 +16,9 @@ Control policy (never applies manual control while autopilot is engaged):
     `/cmd` is ignored.
   - The first tick that enters MRM or MRC disables autopilot exactly once
     (edge-triggered) and thereafter applies `speed_to_control(/cmd.linear.x,
-    real_speed, cfg)` every tick until a non-override mode returns.
+    real_speed, cfg)` every tick until a non-override mode returns. Throttle
+    is forced to 0 during an override (brake-only actuation), so a safety
+    maneuver can never command acceleration -- see `_decide_and_apply`.
 
 Fail-safe: the whole run is wrapped in try/finally. On shutdown (SIGINT,
 SIGTERM, or any exception) the node commands a full brake, commits it with a
@@ -126,6 +128,11 @@ class CarlaBridgeNode(Node):
         self._mode = AdsMode.NOMINAL
         self._cmd_target = 0.0
 
+        # Bumped by every subscription callback; `_drain_ros` watches it to
+        # stop spinning as soon as a spin processes nothing (queues drained),
+        # instead of always burning all `_MAX_SPINS_PER_TICK` spins.
+        self._drain_cb_count = 0
+
         # NOMINAL intent published every tick; MVP is a constant target speed
         # since the Traffic Manager actually drives in NOMINAL.
         self._nominal_twist = Twist()
@@ -157,10 +164,12 @@ class CarlaBridgeNode(Node):
     def _on_mode(self, msg: AdsMode) -> None:
         """Latch the latest arbitration mode."""
         self._mode = int(msg.mode)
+        self._drain_cb_count += 1
 
     def _on_cmd(self, msg: Twist) -> None:
         """Latch the latest commanded target speed (arbiter output)."""
         self._cmd_target = float(msg.linear.x)
+        self._drain_cb_count += 1
 
     # -- lifecycle -------------------------------------------------------
 
@@ -303,9 +312,15 @@ class CarlaBridgeNode(Node):
         `spin_once(timeout_sec=0.0)` handles at most one ready callback and
         returns immediately when none are ready, so this bounded loop converges
         to the freshest `/ads_mode` and `/cmd` each iteration yet never stalls.
+        It stops early once a spin fires no subscription callback (queues are
+        drained), so an idle tick does not burn all `_MAX_SPINS_PER_TICK` spins;
+        a burst larger than the cap simply spills to the next tick (unchanged).
         """
         for _ in range(_MAX_SPINS_PER_TICK):
+            before = self._drain_cb_count
             rclpy.spin_once(self, timeout_sec=0.0)
+            if self._drain_cb_count == before:
+                break
 
     def _decide_and_apply(self, current_speed: float) -> None:
         """Apply control for the coming frame per the latched mode.
@@ -313,6 +328,15 @@ class CarlaBridgeNode(Node):
         Autopilot modes ensure autopilot is engaged and never apply `/cmd`.
         The first override tick disables autopilot exactly once, then every
         override tick applies the mapped control (effective on the next tick).
+
+        Fail-safe direction: in an override (MRM/MRC) we actuate brake-only --
+        `speed_to_control`'s throttle output is forced to 0 here. Without this,
+        the first MRM tick (autopilot just disabled, `_cmd_target` still the
+        stale NOMINAL target, real speed ~= target so neither the stop nor the
+        overspeed branch fires) would apply creep throttle during a safety
+        maneuver, contradicting the plan's 'throttle=0 during MRM' invariant.
+        Clamping here keeps `speed_to_control` a general, pure map while
+        guaranteeing a safety maneuver can never command acceleration.
         """
         if self._mode not in _OVERRIDE_MODES:
             if not self._autopilot_on:
@@ -330,7 +354,7 @@ class CarlaBridgeNode(Node):
         ctrl = speed_to_control(self._cmd_target, current_speed, self._cfg)
         self._ego.apply_control(
             carla.VehicleControl(
-                throttle=float(ctrl.throttle),
+                throttle=0.0,  # brake-only during an override (see docstring)
                 brake=float(ctrl.brake),
                 steer=float(ctrl.steer),
             )
@@ -343,9 +367,18 @@ class CarlaBridgeNode(Node):
         arrive via a thread-safe queue. Stale scans (frame < this tick) are
         discarded; if the matching scan has not been delivered within a short
         wait we skip publishing this frame rather than stall the tick.
+
+        The `timeout` is a deliberate safety valve, not an expected path: in
+        sync mode with rotation_frequency == 1/delta exactly one scan is
+        produced per tick, so the matching scan is normally already queued.
+        The bounded wait only guards a rare late delivery, and a single
+        ~0.2 s stall (well under the monitor's 3-consecutive-miss trip) merely
+        pauses the sim -- it can neither false-trip SENSOR-LOST nor accelerate
+        the ego.
         """
         while True:
             try:
+                # timeout = deliberate valve (see docstring), not the hot path.
                 meas = self._lidar_queue.get(timeout=self._fixed_delta * 4.0)
             except queue.Empty:
                 return None

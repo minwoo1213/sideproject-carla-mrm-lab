@@ -42,6 +42,17 @@ monitor's first tick sees fresh lidar. The synthetic + remote-ops pipelines do
 NOT need this because synthetic_source publishes /carla/lidar from t~=0. The
 bridge and the comms stub start at t=0; only the consumers wait.
 
+Known limitation (fixed wall-clock gate): _CONSUMER_STARTUP_DELAY_SEC is a
+wall-clock startup gate, not a topic-readiness gate, so the safety monitor is
+deliberately OFFLINE for the first ~8 s of every run, and the margin is tuned
+for this host -- a much slower host / CI runner could still have the bridge not
+yet streaming when the timer fires, re-opening the startup false-trip window.
+The e2e's _await_nominal_precondition guards against that by failing fast on a
+startup MRM/MRC false-trip. Follow-up (not merge-blocking): replace the fixed
+timer with a real readiness gate -- start the consumer chain once /carla/lidar
+has a publisher (or after N frames) via an event handler / wait-for-topic
+action -- so the delay adapts to the actual bridge connect+spawn latency.
+
 YAML param wiring: safety_monitor_node loads config/monitor.yaml, keyed
 'safety_monitor:', and arbiter_node loads config/arbiter.yaml, keyed 'arbiter:'
 -- ROS 2 matches a YAML params file's top-level key against the node's *name*,
