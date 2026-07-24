@@ -2,6 +2,7 @@
 #include <mrm_msgs/msg/health.hpp>
 #include <mrm_msgs/msg/ads_mode.hpp>
 #include <geometry_msgs/msg/twist.hpp>
+#include <std_msgs/msg/float32.hpp>
 #include "mrm_mode_manager/mode_manager_fsm.hpp"
 #include <cmath>
 #include <map>
@@ -34,6 +35,12 @@ class ModeManagerNode : public rclcpp::Node {
  public:
   ModeManagerNode() : rclcpp::Node("mode_manager") {
     stop_speed_eps_ = declare_parameter<double>("stop_speed_eps", 0.05);
+    // speed_source selects which signal feeds vehicle_stopped:
+    //   "cmd"       -> /cmd Twist.linear.x (default; the synthetic + remote-ops
+    //                  pipelines have no /carla/ego_speed and MUST keep using it).
+    //   "ego_speed" -> /carla/ego_speed Float32 (the CARLA pipeline passes this
+    //                  so vehicle_stopped reflects the REAL simulated ego speed).
+    speed_source_ = declare_parameter<std::string>("speed_source", "cmd");
     pub_ = create_publisher<mrm_msgs::msg::AdsMode>("/ads_mode", 10);
     sub_health_ = create_subscription<mrm_msgs::msg::Health>(
         "/health", 20, [this](mrm_msgs::msg::Health::SharedPtr m) { on_health(*m); });
@@ -41,6 +48,11 @@ class ModeManagerNode : public rclcpp::Node {
         "/cmd", 10, [this](geometry_msgs::msg::Twist::SharedPtr c) {
           last_speed_ = c->linear.x;
           cmd_received_ = true;
+        });
+    sub_ego_speed_ = create_subscription<std_msgs::msg::Float32>(
+        "/carla/ego_speed", 10, [this](std_msgs::msg::Float32::SharedPtr m) {
+          ego_speed_ = m->data;
+          ego_speed_received_ = true;
         });
   }
  private:
@@ -60,7 +72,19 @@ class ModeManagerNode : public rclcpp::Node {
     for (auto& [src, st] : latest_) {
       if (static_cast<int>(st) > static_cast<int>(worst)) { worst = st; fc = fc_of(src); }
     }
-    const bool stopped = cmd_received_ && std::abs(last_speed_) < stop_speed_eps_;
+    // Fail-safe gate preserved regardless of source: with no speed sample yet
+    // received (have_v == false) the vehicle is NEVER declared stopped, so the
+    // FSM cannot latch MRC on an unproven "we're stopped" assumption.
+    double v;
+    bool have_v;
+    if (speed_source_ == "ego_speed") {
+      v = ego_speed_;
+      have_v = ego_speed_received_;
+    } else {
+      v = last_speed_;
+      have_v = cmd_received_;
+    }
+    const bool stopped = have_v && std::abs(v) < stop_speed_eps_;
     fsm_.update(worst, fc, stopped);
     publish();
   }
@@ -74,10 +98,14 @@ class ModeManagerNode : public rclcpp::Node {
   mrm::ModeManagerFsm fsm_;
   std::map<std::string, mrm::HealthStatus> latest_;
   double last_speed_ = 0.0, stop_speed_eps_ = 0.05;
+  double ego_speed_ = 0.0;
   bool cmd_received_ = false;
+  bool ego_speed_received_ = false;
+  std::string speed_source_ = "cmd";
   rclcpp::Publisher<mrm_msgs::msg::AdsMode>::SharedPtr pub_;
   rclcpp::Subscription<mrm_msgs::msg::Health>::SharedPtr sub_health_;
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr sub_cmd_;
+  rclcpp::Subscription<std_msgs::msg::Float32>::SharedPtr sub_ego_speed_;
 };
 
 int main(int argc, char** argv) {
