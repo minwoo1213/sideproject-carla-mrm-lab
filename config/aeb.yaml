@@ -1,0 +1,23 @@
+aeb_guard:
+  ros__parameters:
+    # AebReflex thresholds (mrm_aeb/include/mrm_aeb/aeb_reflex.hpp, Task 3):
+    # obstacle_present AND (ttc_s < ttc_threshold OR distance_m < min_dist)
+    # => hard brake (v=0, hold steer) -- independent of /cmd_planned.
+    ttc_threshold: 1.5   # s
+    min_dist: 3.0        # m
+
+# Obstacle-sensor tuning consumed by mrm_carla_bridge's sensor.other.obstacle
+# (Task 7), NOT by aeb_guard -- kept in this same file because it feeds the
+# /collision_risk channel aeb_guard consumes. ROS 2 params-file loading only
+# forwards the top-level key matching a node's OWN name, so aeb_guard never
+# declares or sees this section (see config/arbiter.yaml's docstring
+# convention on this same file-sharing pattern).
+mrm_carla_bridge:
+  ros__parameters:
+    detection_range: 30.0  # m; forward obstacle-sensor range. Sized above
+                            # odd_max_speed_mps (config/odd.yaml, 12.0 m/s) x
+                            # ttc_threshold (1.5s) = 18m, with margin so the
+                            # TTC trigger can fire before the sensor's own
+                            # detection horizon becomes the limiting factor.
+    hit_radius: 0.5         # m; obstacle-sensor lateral hit radius (CARLA default)
+    only_dynamics: true     # bool; trip only on moving actors, ignore static geometry

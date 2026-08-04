@@ -1,0 +1,73 @@
+#include <rclcpp/rclcpp.hpp>
+#include <geometry_msgs/msg/twist.hpp>
+#include <mrm_msgs/msg/collision_risk.hpp>
+#include "mrm_aeb/aeb_reflex.hpp"
+
+// No static_assert lock needed here (unlike mode_manager_node.cpp /
+// arbiter_node.cpp / behavior_selector_node.cpp): mrm::CollisionRisk / Cmd /
+// AebCfg (mrm_aeb/aeb_reflex.hpp, Task 3) are plain bool/float structs with no
+// enum field that gets static_cast to/from a wire integer constant, so there
+// is no enum<->message-constant translation point to lock at compile time.
+
+// Thin wrapper around mrm::aeb_override (the pure hard-brake reflex, Task 3):
+// the FINAL gate on /cmd. It sits downstream of the arbiter's /cmd_planned
+// and is the last thing standing between the planned command and the
+// actuator. Per the design spec's AEB section it is an INDEPENDENT channel:
+// it has its own detection source (/collision_risk, Task 7's obstacle
+// sensor) and overrides on TTC/distance alone, regardless of which maneuver
+// the behavior/arbiter layers are currently executing.
+class AebGuardNode : public rclcpp::Node {
+ public:
+  AebGuardNode() : rclcpp::Node("aeb_guard") {
+    cfg_.ttc_threshold = static_cast<float>(declare_parameter<double>("ttc_threshold", 1.5));
+    cfg_.min_dist = static_cast<float>(declare_parameter<double>("min_dist", 3.0));
+    // aeb.yaml also carries detection_range/hit_radius/only_dynamics, but
+    // those configure Task 7's carla-bridge obstacle sensor under that node's
+    // OWN key (`mrm_carla_bridge:`) in the same file -- ROS 2 params-file
+    // loading only forwards the top-level key matching a node's own name, so
+    // this node never declares or sees them.
+
+    pub_ = create_publisher<geometry_msgs::msg::Twist>("/cmd", 10);
+    sub_risk_ = create_subscription<mrm_msgs::msg::CollisionRisk>(
+        "/collision_risk", 10, [this](mrm_msgs::msg::CollisionRisk::SharedPtr m) {
+          risk_.obstacle_present = m->obstacle_present;
+          risk_.distance_m = m->distance_m;
+          risk_.ttc_s = m->ttc_s;
+        });
+    sub_planned_ = create_subscription<geometry_msgs::msg::Twist>(
+        "/cmd_planned", 10, [this](geometry_msgs::msg::Twist::SharedPtr t) { on_planned(*t); });
+  }
+
+ private:
+  void on_planned(const geometry_msgs::msg::Twist& t) {
+    // risk_ default-constructs to obstacle_present=false and is only ever
+    // overwritten by an ACTUAL /collision_risk message, so an ABSENT channel
+    // (never received) passes `planned` through unchanged for free. A
+    // channel that stops arriving AFTER being seen once (stale) is NOT
+    // separately guarded here -- /collision_risk's own liveness is explicitly
+    // out of scope for this MVP (see Task 6 brief): the collision channel
+    // going down must not brake spuriously, and adding an independent
+    // timeout is future work for a dedicated liveness source (mirroring how
+    // safety_monitor watches /lidar and /comms_heartbeat), not a check to
+    // duplicate ad hoc in this thin gate.
+    const mrm::Cmd planned{static_cast<float>(t.linear.x), static_cast<float>(t.angular.z)};
+    const mrm::Cmd out = mrm::aeb_override(risk_, planned, cfg_);
+    geometry_msgs::msg::Twist msg;
+    msg.linear.x = out.v;
+    msg.angular.z = out.w;
+    pub_->publish(msg);
+  }
+
+  mrm::AebCfg cfg_{};
+  mrm::CollisionRisk risk_{};  // obstacle_present=false until the first /collision_risk arrives
+  rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr pub_;
+  rclcpp::Subscription<mrm_msgs::msg::CollisionRisk>::SharedPtr sub_risk_;
+  rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr sub_planned_;
+};
+
+int main(int argc, char** argv) {
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared<AebGuardNode>());
+  rclcpp::shutdown();
+  return 0;
+}
