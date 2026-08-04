@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>mrm_aeb</name>
+  <version>0.1.0</version>
+  <description>Pure independent AEB reflex — hard-brake override on imminent collision risk</description>
+  <maintainer email="mwcha@movensys.com">Minwoo Cha</maintainer>
+  <license>MIT</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <test_depend>ament_cmake_gtest</test_depend>
+</package>
