@@ -3,7 +3,7 @@
 <package format="3">
   <name>mrm_carla_bridge</name>
   <version>0.0.1</version>
-  <description>CARLA sync-mode bridge (tick owner: ego + LiDAR publisher, autopilot / /cmd override) plus the pure Twist(target speed) -> CARLA VehicleControl mapping</description>
+  <description>CARLA sync-mode bridge (tick owner: ego + LiDAR publisher, autopilot / /cmd override, bounded lateral steer) that also publishes /odd_context (map geometry) and /collision_risk (independent obstacle sensor), plus the pure Twist(target speed) -> CARLA VehicleControl mapping</description>
   <maintainer email="mwcha@movensys.com">Minwoo Cha</maintainer>
   <license>MIT</license>
 

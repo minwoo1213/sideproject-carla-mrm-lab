@@ -3,6 +3,16 @@
 Topic chain (see docs/superpowers/plans/2026-07-22-m1-safety-pipeline.md):
   synthetic_source -> fault_injector -> safety_monitor -> mode_manager -> arbiter -> evaluator
 
+arbiter->/cmd wiring: arbiter_node publishes /cmd_planned (the behavior pipeline,
+pipeline_behavior.py, inserts an aeb_guard between the arbiter and /cmd). This M1
+pipeline has no aeb_guard, and its evaluator + mode_manager (speed_source='cmd')
+consume /cmd directly, so the arbiter Node below remaps /cmd_planned -> /cmd to
+keep that direct wiring intact -- without it /cmd has no publisher, the
+evaluator's /cmd buffer stays empty, and _compute_and_save_report produces no
+report. There is no behavior_selector here either, so /mrm_maneuver has no
+publisher and the arbiter's staleness guard selects PROMPT_STOP whenever the mode
+is non-nominal (the MRM=brake-to-stop behavior predating the behavior split).
+
 YAML param wiring:
   - safety_monitor_node loads config/monitor.yaml, keyed 'safety_monitor:'
   - arbiter_node loads config/arbiter.yaml, keyed 'arbiter:'
@@ -110,9 +120,14 @@ def generate_launch_description() -> LaunchDescription:
         package='mrm_mode_manager', executable='mode_manager_node', name='mode_manager')
 
     # name= MUST be 'arbiter' to match config/arbiter.yaml's top-level key.
+    # arbiter_node publishes /cmd_planned; remap it to /cmd here so the
+    # evaluator + mode_manager (speed_source='cmd') see the arbiter's output on
+    # the /cmd they consume (the behavior pipeline's aeb_guard is absent here).
+    # See the module docstring for why this remap is load-bearing for M1.
     arbiter = Node(
         package='mrm_arbiter', executable='arbiter_node', name='arbiter',
-        parameters=[ARBITER_YAML])
+        parameters=[ARBITER_YAML],
+        remappings=[('/cmd_planned', '/cmd')])
 
     evaluator = Node(
         executable=_resolve_executable('mrm_evaluator', 'evaluator_node'), name='mrm_evaluator',

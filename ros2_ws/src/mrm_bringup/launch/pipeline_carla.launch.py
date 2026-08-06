@@ -5,7 +5,7 @@ Topic/process chain for this launch:
 
   carla_bridge_node --/carla/lidar--> fault_injector --/lidar--> safety_monitor
   synthetic_source  --/carla/comms_heartbeat--> fault_injector --/comms_heartbeat--> safety_monitor
-  safety_monitor --/health--> mode_manager --/ads_mode--> arbiter --/cmd--> carla_bridge_node
+  safety_monitor --/health--> mode_manager --/ads_mode--> arbiter --/cmd_planned(:=/cmd)--> carla_bridge_node
   carla_bridge_node --/carla/ego_speed--> mode_manager (REAL ego speed -> vehicle_stopped)
   carla_bridge_node --/cmd_nominal--> arbiter
 
@@ -24,6 +24,15 @@ mode_manager runs with speed_source='ego_speed' so vehicle_stopped is computed
 from the REAL simulated ego speed on /carla/ego_speed (its fail-safe "no speed
 sample -> NOT stopped" gate is preserved), rather than from the /cmd Twist used
 by the synthetic + remote-ops pipelines (speed_source='cmd', the default).
+
+arbiter->/cmd wiring: arbiter_node publishes /cmd_planned (pipeline_behavior.py
+inserts an aeb_guard between the arbiter and /cmd). This M3 pipeline has no
+aeb_guard and carla_bridge_node consumes /cmd directly, so the arbiter Node
+below remaps /cmd_planned -> /cmd -- without it /cmd has no publisher and the
+bridge full-brakes on its own default instead of following the arbiter's
+jerk-limited stop ramp. With no behavior_selector here, /mrm_maneuver has no
+publisher and the arbiter's staleness guard selects PROMPT_STOP whenever the
+mode is non-nominal (the stop ramp this pipeline demonstrates on LiDAR loss).
 
 No evaluator is wired here: this launch targets the CARLA LiDAR/ego-speed e2e,
 not rosbag episode scoring.
@@ -178,9 +187,14 @@ def generate_launch_description() -> LaunchDescription:
         parameters=[{'speed_source': 'ego_speed'}])
 
     # name= MUST be 'arbiter' to match config/arbiter.yaml's top-level key.
+    # arbiter_node publishes /cmd_planned; remap it to /cmd here so
+    # carla_bridge_node receives the arbiter's jerk-limited command directly
+    # (the behavior pipeline's aeb_guard is absent here). See the module
+    # docstring for why this remap is load-bearing for M3.
     arbiter = Node(
         package='mrm_arbiter', executable='arbiter_node', name='arbiter',
-        parameters=[ARBITER_YAML])
+        parameters=[ARBITER_YAML],
+        remappings=[('/cmd_planned', '/cmd')])
 
     # carla_bridge + comms_stub start at t=0; the consumer chain waits until the
     # bridge is streaming (see module docstring / _CONSUMER_STARTUP_DELAY_SEC).
