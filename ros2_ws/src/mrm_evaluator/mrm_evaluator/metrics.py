@@ -37,3 +37,91 @@ def mrm_trip_verdict(mode_series: list[str], health_series: list[str]) -> str:
     if any(h == "LOST" for h in health_series[: mrm_idx + 1]):
         return "justified"
     return "false_positive"
+
+
+# Within this many metres of a safe-stop candidate counts as "already there"
+# -- one bridge waypoint_step_m (config/*.yaml default 2.0 m) of slack, since
+# dist_to_safe_stop_m is a forward-lookahead distance that never lands on
+# exactly 0.0 once the ego is physically holding the point.
+_SAFE_POINT_EPS_M = 2.0
+
+
+def _index_at_or_before(times: np.ndarray, t: float) -> int:
+    """Index of the last sample with `times[idx] <= t`, clamped to 0 if `t`
+    precedes every sample (best-available context rather than raising --
+    matches this module's graceful-default style)."""
+    idx = int(np.searchsorted(times, t, side="right")) - 1
+    return max(idx, 0)
+
+
+def stop_location(
+    context_times: np.ndarray,
+    in_junction: np.ndarray,
+    dist_to_safe_stop_m: np.ndarray,
+    stop_time: float,
+) -> str:
+    """Classify where the vehicle came to rest -- "in_junction",
+    "at_safe_point", or "in_lane" -- from the `/odd_context` sample
+    most-recently seen at/before `stop_time` (the `time_to_stop` instant).
+    """
+    if context_times.size == 0:
+        return "in_lane"
+    idx = _index_at_or_before(context_times, stop_time)
+    if bool(in_junction[idx]):
+        return "in_junction"
+    dist = float(dist_to_safe_stop_m[idx])
+    if np.isfinite(dist) and 0.0 <= dist <= _SAFE_POINT_EPS_M:
+        return "at_safe_point"
+    return "in_lane"
+
+
+def junction_cleared(
+    context_times: np.ndarray,
+    in_junction: np.ndarray,
+    mrm_start_time: float,
+    stop_time: float,
+) -> bool:
+    """True iff the ego was in_junction at some point during MRM (between
+    `mrm_start_time` and `stop_time`) but had cleared it (`in_junction` False)
+    by the stop -- i.e. it cleared the conflict zone before coming to rest.
+    """
+    if context_times.size == 0:
+        return False
+    during_mrm = (context_times >= mrm_start_time) & (context_times <= stop_time)
+    was_in_junction = bool(np.any(in_junction[during_mrm]))
+    stopped_in_junction = bool(in_junction[_index_at_or_before(context_times, stop_time)])
+    return was_in_junction and not stopped_in_junction
+
+
+def maneuver_sequence(names: list[str]) -> list[str]:
+    """Ordered, run-length-deduped `/mrm_maneuver` values: consecutive repeats
+    collapse to one entry, so the result reads as the maneuver transition
+    history, e.g.
+    ["NONE","NONE","CLEAR_CONFLICT_ZONE","PROMPT_STOP","PROMPT_STOP"]
+    -> ["NONE","CLEAR_CONFLICT_ZONE","PROMPT_STOP"].
+    """
+    sequence: list[str] = []
+    for name in names:
+        if not sequence or sequence[-1] != name:
+            sequence.append(name)
+    return sequence
+
+
+def aeb_activations(cmd: np.ndarray, cmd_planned: np.ndarray) -> int:
+    """Count of index-aligned (`/cmd`, `/cmd_planned`) samples where the AEB
+    gate forced a hard stop (`/cmd` ~= 0) while the arbiter's plan called for
+    motion (`/cmd_planned` > 0) -- the aeb_guard override signature. Counts
+    overriding SAMPLES, not distinct override episodes.
+    """
+    zero_cmd = np.abs(cmd) <= 1e-3
+    planned_motion = cmd_planned > 1e-3
+    return int(np.count_nonzero(zero_cmd & planned_motion))
+
+
+def maneuver_verdict(location: str) -> str:
+    """Was the selected maneuver appropriate for where it stopped? Justified
+    unless the vehicle stopped inside a junction -- the one outcome the
+    behavior policy's P1 clear-the-conflict-zone rule exists to avoid.
+    `location` is a `stop_location(...)` result.
+    """
+    return "questionable" if location == "in_junction" else "justified"
