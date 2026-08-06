@@ -723,6 +723,10 @@ class TestCarlaBehaviorE2E(unittest.TestCase):
 
         # (c) After MRM the ego was observed IN the junction and MOVING -- it kept
         # rolling through the conflict zone rather than dead-stopping on the fault.
+        # This "sustained in-junction motion after MRM" is the accepted signature
+        # for CLEAR (brief Step 1, reconciled review round 1); a full in_junction
+        # true->false *exit* before stopping is out-of-scope under the bridge's
+        # throttle=0 brake-only invariant and is covered by mrm_behavior unit tests.
         in_junction_moving = [
             (t, spd) for (t, spd) in self._speeds_at_in_junction_samples() if t >= t_mrm]
         self.assertTrue(
