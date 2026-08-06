@@ -62,7 +62,7 @@ policy) are independent layers.
   a property of `CREEP_TO_SHOULDER_EDGE`'s own actuation profile (`creep_speed` in the arbiter), not an
   extra selection guard. Documented here rather than silently dropped.
 - Boundary is deliberately tested at both sides: `dist_to_junction_m == 8.0` → **does not** trigger P1
-  (`JunctionBoundaryAtMarginDoesNotClear`); `7.99` does (`ApproachingJunctionWithinMarginClears`).
+  (`JunctionBoundaryAtMarginDoesNotClear`); `5.0` does (`ApproachingJunctionWithinMarginClears`).
 
 ---
 
