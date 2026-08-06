@@ -127,8 +127,8 @@ Maneuvers 1–4 & 6 are longitudinal-centric (only 6 adds a bounded lateral offs
 
 | Condition | → Maneuver | Rationale |
 |---|---|---|
-| SUSPECT (default) | **REDUCED_SPEED_CONTINUE** | J3016 degraded operation · SOTIF exposure reduction |
-| SUSPECT & `seek_safe_exit` | **LIMP_TO_SAFE_EXIT** | reduced-speed limp toward a safe exit + recover/escalate monitoring |
+| SUSPECT (default: no residual sensing OR no exit sought) | **REDUCED_SPEED_CONTINUE** | J3016 degraded operation · SOTIF exposure reduction |
+| SUSPECT & `seek_safe_exit` & `sensor_redundancy` | **LIMP_TO_SAFE_EXIT** | residual sensing (radar+camera) assumed present → reduced-speed limp toward a safe exit + recover/escalate monitoring |
 
 **MRC:** `(0,0)` full stop (terminal).
 

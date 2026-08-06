@@ -5,7 +5,7 @@ Maneuver select_maneuver(Mode mode, FaultClass fc,
   if (mode == Mode::NOMINAL || mode == Mode::MRC || mode == Mode::RECOVERY)
     return Maneuver::NONE;                                  // arbiter handles nominal / full stop
   if (mode == Mode::DEGRADED) {
-    if (c.seek_safe_exit && c.dist_to_safe_stop_m >= 0.0f) return Maneuver::LIMP_TO_SAFE_EXIT;
+    if (c.sensor_redundancy && c.seek_safe_exit && c.dist_to_safe_stop_m >= 0.0f) return Maneuver::LIMP_TO_SAFE_EXIT;
     return Maneuver::REDUCED_SPEED_CONTINUE;
   }
   // mode == MRM — priority cascade (first match wins)

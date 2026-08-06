@@ -4,7 +4,7 @@ behavior_selector:
     # /odd_context at runtime; these encode fleet/site policy decisions that
     # feed straight into mrm::BehaviorContext alongside the per-tick geometry.
     comms_critical: false        # true => any COMMS fault escalates straight to PROMPT_STOP (P3)
-    sensor_redundancy: false     # reserved: gates a future DEGRADED limp-with-redundancy path
+    sensor_redundancy: false     # true => residual sensing (radar+camera) assumed; gates DEGRADED LIMP_TO_SAFE_EXIT
     prefer_shoulder: true        # true => DEFERRED/SENSOR-loss maneuvers prefer the shoulder edge
     seek_safe_exit: true         # true => DEGRADED baseline seeks a safe exit instead of reduced-speed continue
 

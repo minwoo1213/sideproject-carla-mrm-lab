@@ -9,8 +9,14 @@ TEST(Policy, DegradedBaselineReducedSpeed) {
   auto c = valid(); c.seek_safe_exit = false;
   EXPECT_EQ(select_maneuver(Mode::DEGRADED, FaultClass::SENSOR, c, CFG), Maneuver::REDUCED_SPEED_CONTINUE); }
 TEST(Policy, DegradedSeekExitLimps) {
-  auto c = valid(); c.seek_safe_exit = true; c.dist_to_safe_stop_m = 30.0f;
+  auto c = valid(); c.sensor_redundancy = true; c.seek_safe_exit = true; c.dist_to_safe_stop_m = 30.0f;
   EXPECT_EQ(select_maneuver(Mode::DEGRADED, FaultClass::SENSOR, c, CFG), Maneuver::LIMP_TO_SAFE_EXIT); }
+TEST(Policy, DegradedNoRedundancyBlocksLimp) {   // sensor_redundancy=false => cautious, even if exit sought & reachable
+  auto c = valid(); c.sensor_redundancy = false; c.seek_safe_exit = true; c.dist_to_safe_stop_m = 30.0f;
+  EXPECT_EQ(select_maneuver(Mode::DEGRADED, FaultClass::SENSOR, c, CFG), Maneuver::REDUCED_SPEED_CONTINUE); }
+TEST(Policy, DegradedRedundancyWithoutSafePointReducedSpeed) {   // redundancy+exit sought but no reachable safe point
+  auto c = valid(); c.sensor_redundancy = true; c.seek_safe_exit = true; c.dist_to_safe_stop_m = -1.0f;
+  EXPECT_EQ(select_maneuver(Mode::DEGRADED, FaultClass::SENSOR, c, CFG), Maneuver::REDUCED_SPEED_CONTINUE); }
 TEST(Policy, NoContextFallbackPromptStop) {
   BehaviorContext c; c.context_valid = false;
   EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::SENSOR, c, CFG), Maneuver::PROMPT_STOP); }
@@ -43,3 +49,6 @@ TEST(Policy, SensorLossPromptStop) {
 TEST(Policy, SensorLossPrefersShoulder) {
   auto c = valid(); c.shoulder_available = true; c.prefer_shoulder = true;
   EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::SENSOR, c, CFG), Maneuver::CREEP_TO_SHOULDER_EDGE); }
+TEST(Policy, SensorLossShoulderAvailableButNotPreferredPromptStop) {   // shoulder_available alone is not sufficient
+  auto c = valid(); c.shoulder_available = true; c.prefer_shoulder = false;
+  EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::SENSOR, c, CFG), Maneuver::PROMPT_STOP); }
