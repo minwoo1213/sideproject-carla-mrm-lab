@@ -82,6 +82,14 @@ gating condition for `LIMP_TO_SAFE_EXIT` — the code (`behavior_policy.cpp`) do
 as implemented (`DegradedRedundancyWithoutSafePointReducedSpeed` test): assumed residual sensing
 without an actual destination is not sufficient to justify limping.
 
+**Actuation limitation (prototype).** The two DEGRADED maneuvers above
+(`REDUCED_SPEED_CONTINUE`, `LIMP_TO_SAFE_EXIT`) are *computed* by the behavior layer and *arbitrated*
+onto `/cmd`, but the CARLA bridge overrides the vehicle only in `MRM`/`MRC` (`_OVERRIDE_MODES` in
+`mrm_carla_bridge/bridge_node.py`): in `DEGRADED` the Traffic-Manager autopilot keeps driving and
+`/cmd` is ignored, so these reduced-speed maneuvers are **advisory-only** in this simulation. This is
+a deliberate scope boundary (DEGRADED is the pre-commit suspect state, and the e2e exercises only the
+MRM path), not a safety claim — extending actuation into DEGRADED is future work.
+
 **MRC (minimal risk condition):** `(v=0, w=0)`, terminal — full stop, no further maneuver evaluation.
 
 ---
@@ -119,10 +127,13 @@ vehicle to drive into a detected obstacle.
 | `distance_m` (float) | distance to the nearest forward obstacle |
 | `ttc_s` (float) | time-to-collision = distance / max(closing speed, ε) |
 
-Sensor tuning (`config/aeb.yaml`, `mrm_carla_bridge` section): `detection_range=30 m`,
-`hit_radius=0.5 m`, `only_dynamics=true` (trips on moving actors only, not static geometry). The
-detection range is sized with margin above `odd_max_speed_mps (12.0) × ttc_threshold (1.5 s) = 18 m`
-so the TTC trigger, not the sensor's own horizon, is the limiting factor.
+Sensor tuning — `detection_range=30 m`, `hit_radius=0.5 m`, `only_dynamics=true` (trips on moving
+actors only, not static geometry). The detection range is sized with margin above
+`odd_max_speed_mps (12.0) × ttc_threshold (1.5 s) = 18 m` so the TTC trigger, not the sensor's own
+horizon, is the limiting factor. These values are the authoritative `declare_parameter` defaults in
+`mrm_carla_bridge/bridge_node.py`; `config/aeb.yaml`'s `mrm_carla_bridge` section mirrors them for
+documentation but is **not currently loaded by any pipeline** (the bridge is launched params-less), so
+retuning means editing the declared defaults, not the YAML.
 
 ### 3.3 Reflex — pure `aeb_override(collision_risk, planned_cmd, cfg) → cmd`
 

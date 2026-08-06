@@ -26,6 +26,13 @@ Context / risk channels (behaviour layer inputs):
 Control policy (never applies manual control while autopilot is engaged):
   - NOMINAL / DEGRADED / RECOVERY -> Traffic-Manager autopilot drives the ego;
     `/cmd` is ignored.
+  - Known limitation (DEGRADED is advisory-only here): because DEGRADED is an
+    autopilot mode above, the DEGRADED continue-maneuvers the behavior layer
+    selects and the arbiter computes (`REDUCED_SPEED_CONTINUE`,
+    `LIMP_TO_SAFE_EXIT`) are NOT actuated by this bridge -- in DEGRADED the
+    Traffic-Manager autopilot keeps driving at nominal speed and `/cmd` is
+    ignored, so their reduced-speed intent is advisory-only in this prototype.
+    Only MRM/MRC maneuvers reach the actuator (see SAFETY_CASE.md §2).
   - The first tick that enters MRM or MRC disables autopilot exactly once
     (edge-triggered) and thereafter applies `speed_to_control(/cmd.linear.x,
     real_speed, cfg)` every tick until a non-override mode returns. Throttle
@@ -70,7 +77,11 @@ from mrm_msgs.msg import AdsMode, CollisionRisk, OddContext
 
 from mrm_carla_bridge.control_map import ControlCfg, speed_to_control
 
-#: Modes in which we override autopilot and apply `/cmd` directly.
+#: Modes in which we override autopilot and apply `/cmd` directly. DEGRADED is
+#: deliberately NOT here: its continue-maneuvers (REDUCED_SPEED_CONTINUE,
+#: LIMP_TO_SAFE_EXIT) are computed by the behavior layer but never actuated --
+#: the Traffic-Manager autopilot keeps driving in DEGRADED, so those maneuvers
+#: are advisory-only (see the class docstring and SAFETY_CASE.md §2).
 _OVERRIDE_MODES = (AdsMode.MRM, AdsMode.MRC)
 
 #: Sentinel TTC / distance published on `/collision_risk` when no obstacle is
@@ -125,9 +136,11 @@ class CarlaBridgeNode(Node):
         self.declare_parameter("lidar_points_per_second", 128000)
         self.declare_parameter("lidar_frame_id", "ego_lidar")
 
-        # Obstacle sensor -> /collision_risk (independent of the LiDAR). Defaults
-        # mirror config/aeb.yaml's mrm_carla_bridge section so a params-less
-        # launch (e.g. pipeline_carla) still spawns a sensibly-tuned sensor.
+        # Obstacle sensor -> /collision_risk (independent of the LiDAR). These
+        # declared defaults are the AUTHORITATIVE tuning: every pipeline launches
+        # this node params-less, so config/aeb.yaml's mrm_carla_bridge section is
+        # never loaded and only mirrors these values for documentation (see that
+        # file's note). Change them here to retune the sensor.
         self.declare_parameter("detection_range", 30.0)
         self.declare_parameter("hit_radius", 0.5)
         self.declare_parameter("only_dynamics", True)

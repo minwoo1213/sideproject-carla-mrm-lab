@@ -21,11 +21,13 @@ class AebGuardNode : public rclcpp::Node {
   AebGuardNode() : rclcpp::Node("aeb_guard") {
     cfg_.ttc_threshold = static_cast<float>(declare_parameter<double>("ttc_threshold", 1.5));
     cfg_.min_dist = static_cast<float>(declare_parameter<double>("min_dist", 3.0));
-    // aeb.yaml also carries detection_range/hit_radius/only_dynamics, but
-    // those configure Task 7's carla-bridge obstacle sensor under that node's
-    // OWN key (`mrm_carla_bridge:`) in the same file -- ROS 2 params-file
-    // loading only forwards the top-level key matching a node's own name, so
-    // this node never declares or sees them.
+    // aeb.yaml also carries detection_range/hit_radius/only_dynamics under a
+    // separate `mrm_carla_bridge:` key (Task 7's obstacle sensor), which this
+    // node never declares or sees -- ROS 2 params-file loading only forwards
+    // the top-level key matching a node's own name. That section is currently
+    // documentation-only: no pipeline passes aeb.yaml to carla_bridge_node
+    // (the bridge runs params-less), so the AUTHORITATIVE sensor values are the
+    // bridge's declare_parameter defaults, which that key merely mirrors.
 
     pub_ = create_publisher<geometry_msgs::msg::Twist>("/cmd", 10);
     sub_risk_ = create_subscription<mrm_msgs::msg::CollisionRisk>(

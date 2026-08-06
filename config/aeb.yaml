@@ -6,12 +6,20 @@ aeb_guard:
     ttc_threshold: 1.5   # s
     min_dist: 3.0        # m
 
-# Obstacle-sensor tuning consumed by mrm_carla_bridge's sensor.other.obstacle
-# (Task 7), NOT by aeb_guard -- kept in this same file because it feeds the
+# Obstacle-sensor tuning for mrm_carla_bridge's sensor.other.obstacle (Task 7),
+# NOT for aeb_guard -- kept in this same file because it feeds the
 # /collision_risk channel aeb_guard consumes. ROS 2 params-file loading only
 # forwards the top-level key matching a node's OWN name, so aeb_guard never
-# declares or sees this section (see config/arbiter.yaml's docstring
-# convention on this same file-sharing pattern).
+# declares or sees this section (see config/arbiter.yaml's docstring convention
+# on this same file-sharing pattern).
+#
+# NOTE (single source of truth): no current pipeline passes this file to
+# carla_bridge_node -- every pipeline launches the bridge params-less -- so this
+# section is NOT actually loaded at runtime. The AUTHORITATIVE values are the
+# bridge's declare_parameter defaults (bridge_node.py), which these keys are
+# kept in sync with for documentation only. Editing this section alone does NOT
+# retune the sensor; change the declared defaults (or wire this file into the
+# carla_bridge Node) to take effect.
 mrm_carla_bridge:
   ros__parameters:
     detection_range: 30.0  # m; forward obstacle-sensor range. Sized above
