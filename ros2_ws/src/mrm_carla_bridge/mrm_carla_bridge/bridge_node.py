@@ -9,7 +9,19 @@ manual tick loop that:
   3. advances the simulation with `world.tick()` (this node owns the tick),
   4. pulls the LiDAR scan matching that exact frame,
   5. reads the ego's real speed,
-  6. publishes `/carla/lidar`, `/carla/ego_speed`, `/cmd_nominal`.
+  6. publishes `/carla/lidar`, `/carla/ego_speed`, `/cmd_nominal`,
+     `/odd_context` (map geometry around the ego) and `/collision_risk`
+     (from an independent `sensor.other.obstacle`, NOT derived from the LiDAR).
+
+Context / risk channels (behaviour layer inputs):
+  - `/odd_context` (`OddContext`): each tick, the ego's waypoint gives the lane
+    type, lane width, junction membership and speed limit; a bounded walk of
+    `waypoint.next()` yields the distance to the next junction and to the next
+    safe-stop candidate; the right-lane waypoint gives shoulder availability.
+  - `/collision_risk` (`CollisionRisk`): a forward obstacle sensor attached to
+    the ego reports the nearest dynamic actor; TTC is distance / closing speed.
+    This is a SEPARATE sensor from the LiDAR so the AEB guard has a detection
+    source independent of the channel whose loss trips the MRM.
 
 Control policy (never applies manual control while autopilot is engaged):
   - NOMINAL / DEGRADED / RECOVERY -> Traffic-Manager autopilot drives the ego;
@@ -27,7 +39,11 @@ asynchronous settings so the simulator is never left frozen waiting for ticks.
 
 The Twist->VehicleControl arithmetic lives in the pure, unit-tested
 `control_map` module; this node does no jerk limiting of its own (the arbiter
-already jerk-limits the target speed) -- it only maps and applies.
+already jerk-limits the target speed) -- it only maps and applies. Lateral
+steer is the one thing NOT delegated to `control_map`: during an override the
+node maps `/cmd`'s angular `w` to a small, bounded steer (`k_steer * w`,
+clamped to +/-`max_steer`) so a CREEP-to-shoulder maneuver produces a gentle
+edge nudge instead of a hard-zeroed wheel.
 """
 from __future__ import annotations
 
@@ -50,12 +66,28 @@ from geometry_msgs.msg import Twist
 from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import Float32
 
-from mrm_msgs.msg import AdsMode
+from mrm_msgs.msg import AdsMode, CollisionRisk, OddContext
 
 from mrm_carla_bridge.control_map import ControlCfg, speed_to_control
 
 #: Modes in which we override autopilot and apply `/cmd` directly.
 _OVERRIDE_MODES = (AdsMode.MRM, AdsMode.MRC)
+
+#: Sentinel TTC / distance published on `/collision_risk` when no obstacle is
+#: currently detected. Matches the C++ `mrm::CollisionRisk` struct defaults
+#: (aeb_reflex.hpp), which the AEB guard treats as "no risk".
+_LARGE_TTC_S = 1.0e9
+
+#: Floor on the closing speed (m/s) used in the TTC denominator, so a zero /
+#: negative closing speed (obstacle stationary-relative or opening) yields a
+#: huge, finite TTC instead of a divide-by-zero.
+_CLOSING_SPEED_EPS = 0.1
+
+#: An obstacle detection older than this many ticks (frames) is treated as
+#: stale -> `obstacle_present=false`. The obstacle sensor only fires while an
+#: actor is in range, so a small tolerance both smooths one-frame gaps and
+#: bounds how long a departed obstacle lingers as "present" (~2 x fixed_delta).
+_OBSTACLE_STALE_TICKS = 2
 
 #: Upper bound on non-blocking spin_once calls per tick. Each processes at most
 #: one ready callback; looping lets a burst of `/cmd`/`/ads_mode` messages be
@@ -93,6 +125,22 @@ class CarlaBridgeNode(Node):
         self.declare_parameter("lidar_points_per_second", 128000)
         self.declare_parameter("lidar_frame_id", "ego_lidar")
 
+        # Obstacle sensor -> /collision_risk (independent of the LiDAR). Defaults
+        # mirror config/aeb.yaml's mrm_carla_bridge section so a params-less
+        # launch (e.g. pipeline_carla) still spawns a sensibly-tuned sensor.
+        self.declare_parameter("detection_range", 30.0)
+        self.declare_parameter("hit_radius", 0.5)
+        self.declare_parameter("only_dynamics", True)
+
+        # Bounded lateral steer applied from /cmd.w during an override (CREEP).
+        self.declare_parameter("k_steer", 1.0)
+        self.declare_parameter("max_steer", 0.3)
+
+        # /odd_context waypoint scan geometry.
+        self.declare_parameter("waypoint_step_m", 2.0)
+        self.declare_parameter("odd_lookahead_m", 50.0)
+        self.declare_parameter("safe_point_min_gap_m", 10.0)
+
         self._host = self.get_parameter("host").value
         self._port = int(self.get_parameter("port").value)
         self._fixed_delta = float(self.get_parameter("fixed_delta").value)
@@ -103,6 +151,16 @@ class CarlaBridgeNode(Node):
         self._lidar_range = float(self.get_parameter("lidar_range").value)
         self._lidar_pps = int(self.get_parameter("lidar_points_per_second").value)
         self._lidar_frame_id = self.get_parameter("lidar_frame_id").value
+
+        self._detection_range = float(self.get_parameter("detection_range").value)
+        self._hit_radius = float(self.get_parameter("hit_radius").value)
+        self._only_dynamics = bool(self.get_parameter("only_dynamics").value)
+        self._k_steer = float(self.get_parameter("k_steer").value)
+        self._max_steer = float(self.get_parameter("max_steer").value)
+        self._waypoint_step_m = float(self.get_parameter("waypoint_step_m").value)
+        self._odd_lookahead_m = float(self.get_parameter("odd_lookahead_m").value)
+        self._safe_point_min_gap_m = float(
+            self.get_parameter("safe_point_min_gap_m").value)
 
         self._cfg = ControlCfg(
             kp=float(self.get_parameter("kp").value),
@@ -116,6 +174,8 @@ class CarlaBridgeNode(Node):
         self._pub_lidar = self.create_publisher(PointCloud2, "/carla/lidar", 5)
         self._pub_speed = self.create_publisher(Float32, "/carla/ego_speed", 10)
         self._pub_cmd_nominal = self.create_publisher(Twist, "/cmd_nominal", 10)
+        self._pub_odd = self.create_publisher(OddContext, "/odd_context", 10)
+        self._pub_risk = self.create_publisher(CollisionRisk, "/collision_risk", 10)
 
         # Subscriptions. Default reliable depth-10 QoS, matching the M1 nodes.
         # Callbacks run on this thread via spin_once, so plain attributes are
@@ -127,6 +187,7 @@ class CarlaBridgeNode(Node):
         # in a standalone smoke (no mode_manager running).
         self._mode = AdsMode.NOMINAL
         self._cmd_target = 0.0
+        self._cmd_w = 0.0
 
         # Bumped by every subscription callback; `_drain_ros` watches it to
         # stop spinning as soon as a spin processes nothing (queues drained),
@@ -141,9 +202,16 @@ class CarlaBridgeNode(Node):
         # CARLA handles / lifecycle state, populated in _setup_carla().
         self._client: Optional[carla.Client] = None
         self._world = None
+        self._map = None
         self._tm = None
         self._ego = None
         self._lidar = None
+        self._obstacle_sensor = None
+        # Latest obstacle event, overwritten by the sensor callback (CARLA
+        # thread). A single attribute assignment/read is atomic under the GIL,
+        # and we only ever read the immutable event object, so no lock is
+        # needed; staleness is judged by the event's own frame in the tick loop.
+        self._latest_obstacle = None
         self._original_settings = None
         self._lidar_queue: "queue.Queue" = queue.Queue()
         self._autopilot_on = False
@@ -167,9 +235,24 @@ class CarlaBridgeNode(Node):
         self._drain_cb_count += 1
 
     def _on_cmd(self, msg: Twist) -> None:
-        """Latch the latest commanded target speed (arbiter output)."""
+        """Latch the latest commanded target speed + yaw rate (final /cmd).
+
+        `linear.x` is the target speed mapped to throttle/brake; `angular.z`
+        (`w`) is the CREEP yaw rate mapped to a bounded lateral steer during an
+        override (see `_decide_and_apply`).
+        """
         self._cmd_target = float(msg.linear.x)
+        self._cmd_w = float(msg.angular.z)
         self._drain_cb_count += 1
+
+    def _on_obstacle(self, event) -> None:
+        """Stash the latest obstacle detection (CARLA sensor-thread callback).
+
+        Fires only while a dynamic actor is within the sensor's range, so an
+        absent obstacle simply leaves the last event in place; the tick loop
+        judges freshness by the event's frame (see `_publish_collision_risk`).
+        """
+        self._latest_obstacle = event
 
     # -- lifecycle -------------------------------------------------------
 
@@ -198,6 +281,9 @@ class CarlaBridgeNode(Node):
         )
 
         self._world = self._client.get_world()
+        # Cache the map once: get_waypoint() is called every tick for
+        # /odd_context, and rebuilding the map object each tick would be wasteful.
+        self._map = self._world.get_map()
         self._original_settings = self._world.get_settings()
 
         # Traffic Manager in sync mode on a FIXED port (exactly one TM ticks).
@@ -244,6 +330,20 @@ class CarlaBridgeNode(Node):
             lidar_bp, lidar_transform, attach_to=self._ego
         )
 
+        # Forward obstacle sensor -> /collision_risk. Independent of the LiDAR
+        # (so the AEB guard keeps a detection source even when the LiDAR is the
+        # lost sensor). Mounted at the front bumper; it ray-casts along the
+        # ego's forward vector and fires while a DYNAMIC actor is within range.
+        obstacle_bp = bp_lib.find("sensor.other.obstacle")
+        obstacle_bp.set_attribute("distance", str(self._detection_range))
+        obstacle_bp.set_attribute("hit_radius", str(self._hit_radius))
+        obstacle_bp.set_attribute(
+            "only_dynamics", "true" if self._only_dynamics else "false")
+        obstacle_transform = carla.Transform(carla.Location(x=2.0, z=1.0))
+        self._obstacle_sensor = self._world.spawn_actor(
+            obstacle_bp, obstacle_transform, attach_to=self._ego
+        )
+
         # Settle: one tick registers the freshly spawned actors before we
         # trust their transform / start streaming sensor data.
         self._world.tick()
@@ -254,6 +354,7 @@ class CarlaBridgeNode(Node):
         self._ego.set_autopilot(True, self._tm_port)
         self._autopilot_on = True
         self._lidar.listen(self._lidar_queue.put)
+        self._obstacle_sensor.listen(self._on_obstacle)
 
         self.get_logger().info(
             f"sync mode on: fixed_delta={self._fixed_delta}s tm_port={self._tm_port} "
@@ -288,6 +389,8 @@ class CarlaBridgeNode(Node):
             speed_msg.data = float(current_speed)
             self._pub_speed.publish(speed_msg)
             self._pub_cmd_nominal.publish(self._nominal_twist)
+            self._publish_odd_context(stamp)
+            self._publish_collision_risk(stamp, frame, current_speed)
 
             tick_count += 1
             if tick_count % 40 == 0:
@@ -352,11 +455,16 @@ class CarlaBridgeNode(Node):
             )
 
         ctrl = speed_to_control(self._cmd_target, current_speed, self._cfg)
+        # Lateral: map /cmd's yaw rate to a small, bounded steer so a CREEP
+        # maneuver's `w` produces a gentle edge nudge. `control_map` passes
+        # steer through as 0.0 (it is speed-only); the bounded lateral lives
+        # here because it needs the node's k_steer / max_steer params.
+        steer = max(-self._max_steer, min(self._k_steer * self._cmd_w, self._max_steer))
         self._ego.apply_control(
             carla.VehicleControl(
                 throttle=0.0,  # brake-only during an override (see docstring)
                 brake=float(ctrl.brake),
-                steer=float(ctrl.steer),
+                steer=float(steer),
             )
         )
 
@@ -394,6 +502,155 @@ class CarlaBridgeNode(Node):
         """Magnitude of the ego's velocity vector, in m/s (the real speed)."""
         v = self._ego.get_velocity()
         return math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+
+    # -- /odd_context ----------------------------------------------------
+
+    @staticmethod
+    def _lane_type_enum(lane_type) -> int:
+        """Map a `carla.LaneType` to the OddContext lane_type enum."""
+        if lane_type == carla.LaneType.Driving:
+            return OddContext.LANE_DRIVING
+        if lane_type == carla.LaneType.Shoulder:
+            return OddContext.LANE_SHOULDER
+        if lane_type == carla.LaneType.Sidewalk:
+            return OddContext.LANE_SIDEWALK
+        return OddContext.LANE_OTHER
+
+    def _scan_ahead(self, wp) -> tuple:
+        """Walk `wp.next(step)` up to the lookahead for junction + safe-stop.
+
+        Returns `(dist_to_junction_m, dist_to_safe_stop_m)`, each in metres or
+        -1.0 if not found within the lookahead:
+          - dist_to_junction_m: distance to the FIRST waypoint that is in a
+            junction.
+          - dist_to_safe_stop_m: distance to the START of the first continuous
+            non-junction Driving run at least `safe_point_min_gap_m` long -- i.e.
+            the nearest point from which there is enough clear lane ahead to
+            hold a stop.
+        `next()` can branch (multiple successors) at junctions; we follow the
+        first successor, which is sufficient for a coarse geometry estimate.
+        """
+        step = self._waypoint_step_m
+        junction_dist = -1.0
+        safe_stop_dist = -1.0
+        run_len = 0.0
+        run_start_dist = -1.0
+        dist = 0.0
+        cur = wp
+        while dist < self._odd_lookahead_m:
+            nxts = cur.next(step)
+            if not nxts:
+                break
+            cur = nxts[0]
+            dist += step
+            is_junction = bool(cur.is_junction)
+            is_driving = cur.lane_type == carla.LaneType.Driving
+
+            if is_junction and junction_dist < 0.0:
+                junction_dist = dist
+
+            if is_driving and not is_junction:
+                if run_len == 0.0:
+                    run_start_dist = dist  # first waypoint of this clear run
+                run_len += step
+                if safe_stop_dist < 0.0 and run_len >= self._safe_point_min_gap_m:
+                    safe_stop_dist = run_start_dist
+            else:
+                run_len = 0.0
+                run_start_dist = -1.0
+
+            if junction_dist >= 0.0 and safe_stop_dist >= 0.0:
+                break
+        return junction_dist, safe_stop_dist
+
+    @staticmethod
+    def _lane_offset(ego_loc, wp) -> float:
+        """Signed lateral offset (m) of the ego from its lane centre.
+
+        Positive = ego is to the RIGHT of the lane centreline (the waypoint sits
+        on the centreline; we project the ego->centre delta onto the lane's
+        right vector).
+        """
+        right = wp.transform.get_right_vector()
+        dx = ego_loc.x - wp.transform.location.x
+        dy = ego_loc.y - wp.transform.location.y
+        return float(dx * right.x + dy * right.y)
+
+    def _publish_odd_context(self, stamp) -> None:
+        """Publish `/odd_context`: lane + junction geometry around the ego."""
+        msg = OddContext()
+        msg.header.stamp = stamp
+        msg.header.frame_id = "map"
+        msg.speed_limit_mps = float(self._ego.get_speed_limit()) / 3.6
+
+        ego_loc = self._ego.get_location()
+        # lane_type=Any so we report the lane the ego actually occupies (e.g. a
+        # shoulder), not the nearest DRIVING lane a default snap would return.
+        wp = self._map.get_waypoint(
+            ego_loc, project_to_road=True, lane_type=carla.LaneType.Any)
+        if wp is None:
+            # Off any known lane: publish a conservative "no geometry" context.
+            msg.in_junction = False
+            msg.dist_to_junction_m = -1.0
+            msg.dist_to_safe_stop_m = -1.0
+            msg.lane_type = OddContext.LANE_OTHER
+            msg.shoulder_available = False
+            msg.lane_width_m = 0.0
+            msg.lane_offset_m = 0.0
+            self._pub_odd.publish(msg)
+            return
+
+        junction_dist, safe_stop_dist = self._scan_ahead(wp)
+        right = wp.get_right_lane()
+        msg.in_junction = bool(wp.is_junction)
+        msg.dist_to_junction_m = float(junction_dist)
+        msg.dist_to_safe_stop_m = float(safe_stop_dist)
+        msg.lane_type = self._lane_type_enum(wp.lane_type)
+        msg.shoulder_available = bool(
+            right is not None and right.lane_type == carla.LaneType.Shoulder)
+        msg.lane_width_m = float(wp.lane_width)
+        msg.lane_offset_m = self._lane_offset(ego_loc, wp)
+        self._pub_odd.publish(msg)
+
+    # -- /collision_risk -------------------------------------------------
+
+    def _publish_collision_risk(self, stamp, frame: int, ego_speed: float) -> None:
+        """Publish `/collision_risk` from the latest obstacle-sensor detection.
+
+        obstacle_present is true only when the stashed detection is for the
+        current (or immediately preceding) frame; a stale / absent detection
+        publishes the no-risk sentinels the AEB guard ignores. TTC is
+        distance / closing_speed, where closing_speed = ego_speed - obstacle
+        speed (the obstacle's velocity magnitude when readable, else ego_speed
+        so an unreadable obstacle yields ~zero closing -> no false imminent risk).
+        """
+        msg = CollisionRisk()
+        msg.header.stamp = stamp
+        msg.header.frame_id = "ego"
+
+        evt = self._latest_obstacle  # atomic read of the freshest event
+        if evt is None or (frame - evt.frame) > _OBSTACLE_STALE_TICKS:
+            msg.obstacle_present = False
+            msg.distance_m = float(self._detection_range)
+            msg.ttc_s = _LARGE_TTC_S
+            self._pub_risk.publish(msg)
+            return
+
+        distance = float(evt.distance)
+        obstacle_speed = ego_speed
+        other = evt.other_actor
+        if other is not None:
+            try:
+                ov = other.get_velocity()
+                obstacle_speed = math.sqrt(ov.x * ov.x + ov.y * ov.y + ov.z * ov.z)
+            except RuntimeError:
+                obstacle_speed = ego_speed  # actor gone; assume it keeps pace
+
+        closing_speed = ego_speed - obstacle_speed
+        msg.obstacle_present = True
+        msg.distance_m = distance
+        msg.ttc_s = float(distance / max(closing_speed, _CLOSING_SPEED_EPS))
+        self._pub_risk.publish(msg)
 
     def _lidar_to_pc2(self, lidar_meas, stamp) -> PointCloud2:
         """Convert a CARLA LiDAR measurement to a ROS PointCloud2.
@@ -441,6 +698,11 @@ class CarlaBridgeNode(Node):
                 self._lidar.stop()
             except Exception as exc:  # noqa: BLE001 - best-effort cleanup
                 self.get_logger().warn(f"lidar.stop() failed: {exc}")
+        if self._obstacle_sensor is not None:
+            try:
+                self._obstacle_sensor.stop()
+            except Exception as exc:  # noqa: BLE001 - best-effort cleanup
+                self.get_logger().warn(f"obstacle_sensor.stop() failed: {exc}")
 
         # Command a full stop and commit it with one final tick.
         if self._ego is not None:
@@ -463,6 +725,12 @@ class CarlaBridgeNode(Node):
             except Exception as exc:  # noqa: BLE001
                 self.get_logger().warn(f"lidar.destroy() failed: {exc}")
             self._lidar = None
+        if self._obstacle_sensor is not None:
+            try:
+                self._obstacle_sensor.destroy()
+            except Exception as exc:  # noqa: BLE001
+                self.get_logger().warn(f"obstacle_sensor.destroy() failed: {exc}")
+            self._obstacle_sensor = None
         if self._ego is not None:
             try:
                 self._ego.destroy()
