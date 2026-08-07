@@ -28,6 +28,18 @@ static_assert(static_cast<uint8_t>(mrm::FaultClass::SENSOR) == mrm_msgs::msg::Ad
               "mrm::FaultClass::SENSOR must match mrm_msgs::msg::AdsMode::FC_SENSOR");
 static_assert(static_cast<uint8_t>(mrm::FaultClass::COMMS) == mrm_msgs::msg::AdsMode::FC_COMMS,
               "mrm::FaultClass::COMMS must match mrm_msgs::msg::AdsMode::FC_COMMS");
+static_assert(static_cast<uint8_t>(mrm::FaultClass::LOCALIZATION_LOSS) == mrm_msgs::msg::AdsMode::FC_LOCALIZATION_LOSS,
+              "mrm::FaultClass::LOCALIZATION_LOSS must match mrm_msgs::msg::AdsMode::FC_LOCALIZATION_LOSS");
+static_assert(static_cast<uint8_t>(mrm::FaultClass::PLANNING_FAILURE) == mrm_msgs::msg::AdsMode::FC_PLANNING_FAILURE,
+              "mrm::FaultClass::PLANNING_FAILURE must match mrm_msgs::msg::AdsMode::FC_PLANNING_FAILURE");
+static_assert(static_cast<uint8_t>(mrm::FaultClass::CONTROL_ACTUATOR_FAULT) == mrm_msgs::msg::AdsMode::FC_CONTROL_ACTUATOR_FAULT,
+              "mrm::FaultClass::CONTROL_ACTUATOR_FAULT must match mrm_msgs::msg::AdsMode::FC_CONTROL_ACTUATOR_FAULT");
+static_assert(static_cast<uint8_t>(mrm::FaultClass::COMPUTE_POWER_FAULT) == mrm_msgs::msg::AdsMode::FC_COMPUTE_POWER_FAULT,
+              "mrm::FaultClass::COMPUTE_POWER_FAULT must match mrm_msgs::msg::AdsMode::FC_COMPUTE_POWER_FAULT");
+static_assert(static_cast<uint8_t>(mrm::FaultClass::MAP_MISMATCH) == mrm_msgs::msg::AdsMode::FC_MAP_MISMATCH,
+              "mrm::FaultClass::MAP_MISMATCH must match mrm_msgs::msg::AdsMode::FC_MAP_MISMATCH");
+static_assert(static_cast<uint8_t>(mrm::FaultClass::PREDICTION_FAILURE) == mrm_msgs::msg::AdsMode::FC_PREDICTION_FAILURE,
+              "mrm::FaultClass::PREDICTION_FAILURE must match mrm_msgs::msg::AdsMode::FC_PREDICTION_FAILURE");
 
 static_assert(static_cast<uint8_t>(mrm::Maneuver::NONE) == mrm_msgs::msg::MrmManeuver::NONE,
               "mrm::Maneuver::NONE must match mrm_msgs::msg::MrmManeuver::NONE");

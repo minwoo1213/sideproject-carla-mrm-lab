@@ -52,3 +52,14 @@ TEST(Policy, SensorLossPrefersShoulder) {
 TEST(Policy, SensorLossShoulderAvailableButNotPreferredPromptStop) {   // shoulder_available alone is not sufficient
   auto c = valid(); c.shoulder_available = true; c.prefer_shoulder = false;
   EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::SENSOR, c, CFG), Maneuver::PROMPT_STOP); }
+
+// System-level fault-class placeholder cascade rows (never produced at runtime yet —
+// no detection/injection wired up; enumerated taxonomy only). validCtx() avoids P1/P2
+// pre-empting the cascade so these exercise the new placeholder rows specifically.
+static BehaviorContext validCtx(){ BehaviorContext c; c.context_valid=true; c.in_odd=true; return c; }
+TEST(Policy, LocalizationLossPromptStop){ EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::LOCALIZATION_LOSS, validCtx(), BehaviorCfg{8.0f}), Maneuver::PROMPT_STOP); }
+TEST(Policy, PlanningFailurePromptStop){ EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::PLANNING_FAILURE, validCtx(), BehaviorCfg{8.0f}), Maneuver::PROMPT_STOP); }
+TEST(Policy, ControlActuatorFaultEmergency){ EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::CONTROL_ACTUATOR_FAULT, validCtx(), BehaviorCfg{8.0f}), Maneuver::EMERGENCY_STOP); }
+TEST(Policy, ComputePowerFaultEmergency){ EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::COMPUTE_POWER_FAULT, validCtx(), BehaviorCfg{8.0f}), Maneuver::EMERGENCY_STOP); }
+TEST(Policy, MapMismatchPromptStop){ EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::MAP_MISMATCH, validCtx(), BehaviorCfg{8.0f}), Maneuver::PROMPT_STOP); }
+TEST(Policy, PredictionFailurePromptStop){ EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::PREDICTION_FAILURE, validCtx(), BehaviorCfg{8.0f}), Maneuver::PROMPT_STOP); }

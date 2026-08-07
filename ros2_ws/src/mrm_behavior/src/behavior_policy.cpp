@@ -22,6 +22,19 @@ Maneuver select_maneuver(Mode mode, FaultClass fc,
   if (fc == FaultClass::SENSOR)                                                        // P6 sensor
     return (c.shoulder_available && c.prefer_shoulder)
              ? Maneuver::CREEP_TO_SHOULDER_EDGE : Maneuver::PROMPT_STOP;
+  // System-level fault placeholders (ENUMERATED taxonomy; never produced at runtime —
+  // no detection/injection yet. Severity-appropriate default per J3016/SOTIF/26262.)
+  switch (fc) {
+    case FaultClass::CONTROL_ACTUATOR_FAULT:            // actuation compromised -> hardest stop
+    case FaultClass::COMPUTE_POWER_FAULT:
+      return Maneuver::EMERGENCY_STOP;
+    case FaultClass::LOCALIZATION_LOSS:                 // pose/plan trust lost -> controlled prompt stop
+    case FaultClass::PLANNING_FAILURE:
+    case FaultClass::MAP_MISMATCH:
+    case FaultClass::PREDICTION_FAILURE:
+      return Maneuver::PROMPT_STOP;
+    default: break;
+  }
   return Maneuver::EMERGENCY_STOP;                                                      // P7 safety net
 }
 }  // namespace mrm
