@@ -13,7 +13,7 @@ from mrm_msgs.msg import AdsMode, CollisionRisk, Health, MrmManeuver, OddContext
 from mrm_evaluator.metrics import (
     time_to_stop, peak_decel, peak_jerk, mrm_trip_verdict,
     stop_location, junction_cleared, maneuver_sequence, aeb_activations,
-    maneuver_verdict,
+    maneuver_verdict, aeb_false_positive_count, obstacle_class_histogram,
 )
 
 MODE_NAMES = {0: "NOMINAL", 1: "DEGRADED", 2: "MRM", 3: "MRC", 4: "RECOVERY"}
@@ -23,6 +23,8 @@ MANEUVER_NAMES = {
     3: "CLEAR_CONFLICT_ZONE", 4: "EMERGENCY_STOP", 5: "LIMP_TO_SAFE_EXIT",
     6: "CREEP_TO_SHOULDER_EDGE", 7: "REDUCED_SPEED_CONTINUE",
 }
+# Mirrors mrm_msgs/CollisionRisk's CLASS_* constants (0..3).
+OBSTACLE_CLASS_NAMES = {0: "UNKNOWN", 1: "VEHICLE", 2: "VRU", 3: "STATIC"}
 
 
 class EvaluatorNode(Node):
@@ -45,7 +47,7 @@ class EvaluatorNode(Node):
         self.cmd_planned = []      # (t, linear.x)
         self.odd_contexts = []     # (t, in_junction, dist_to_safe_stop_m)
         self.maneuvers = []        # (t, maneuver_name)
-        self.collision_risks = []  # (t, obstacle_present)
+        self.collision_risks = []  # (t, obstacle_present, obstacle_class, closing_speed_mps)
 
         # Rosbag2 recording. output_dir is repo/cwd-relative by default
         # ("reports"), matching the .gitignore'd reports/ convention used by
@@ -136,9 +138,15 @@ class EvaluatorNode(Node):
         self.maneuvers.append((t, maneuver_name))
 
     def _on_collision_risk(self, msg: CollisionRisk):
-        """Record the independent forward-obstacle collision risk channel."""
+        """Record the independent forward-obstacle collision risk channel,
+        including the obstacle-cause fields (Task 5): the classification
+        oracle's `obstacle_class` and the bridge's projected
+        `closing_speed_mps` (>0 = approaching)."""
         t = self.get_clock().now().nanoseconds * 1e-9
-        self.collision_risks.append((t, bool(msg.obstacle_present)))
+        obstacle_class = OBSTACLE_CLASS_NAMES.get(msg.obstacle_class, "UNKNOWN")
+        self.collision_risks.append(
+            (t, bool(msg.obstacle_present), obstacle_class, float(msg.closing_speed_mps))
+        )
 
     def _build_verdict_series(self):
         """Build index-aligned mode/health series for mrm_trip_verdict.
@@ -194,6 +202,47 @@ class EvaluatorNode(Node):
 
         return cmd_arr, np.array(planned_vals)
 
+    def _align_cmd_planned_collision(self):
+        """Index-aligned (`cmd`, `cmd_planned`, `closing_speed_mps`) records
+        for `aeb_false_positive_count` (Task 5): for each `/cmd` sample, the
+        most-recently-seen `/cmd_planned` value and `/collision_risk`
+        `closing_speed_mps` at/before that time (0.0 default if none seen
+        yet -- mirrors `_align_cmd_planned`'s alignment style and the
+        message field's own float default).
+        """
+        sorted_cmd = sorted(self.speeds, key=lambda item: item[0])
+        sorted_planned = sorted(self.cmd_planned, key=lambda item: item[0])
+        sorted_risk = sorted(self.collision_risks, key=lambda item: item[0])
+
+        p_idx = 0
+        r_idx = 0
+        last_planned = 0.0
+        last_closing = 0.0
+        records = []
+        for cmd_t, cmd_v in sorted_cmd:
+            while p_idx < len(sorted_planned) and sorted_planned[p_idx][0] <= cmd_t:
+                last_planned = sorted_planned[p_idx][1]
+                p_idx += 1
+            while r_idx < len(sorted_risk) and sorted_risk[r_idx][0] <= cmd_t:
+                last_closing = sorted_risk[r_idx][3]
+                r_idx += 1
+            records.append({
+                "cmd": cmd_v,
+                "cmd_planned": last_planned,
+                "closing_speed_mps": last_closing,
+            })
+        return records
+
+    def _obstacle_records(self):
+        """Raw `/collision_risk` samples as records for
+        `obstacle_class_histogram` (Task 5) -- one per received sample, not
+        index-aligned to anything else."""
+        sorted_risk = sorted(self.collision_risks, key=lambda item: item[0])
+        return [
+            {"obstacle_present": present, "obstacle_class": obstacle_class}
+            for _, present, obstacle_class, _ in sorted_risk
+        ]
+
     def _build_behavior_report(self, times_arr, stop_time):
         """Compute the `behavior` block for report.json (Task 10): stop
         location, whether a junction was cleared before stopping, the
@@ -225,12 +274,20 @@ class EvaluatorNode(Node):
         cmd_arr, planned_arr = self._align_cmd_planned()
         aeb_count = aeb_activations(cmd_arr, planned_arr)
 
+        collision_records = self._align_cmd_planned_collision()
+        aeb_false_positives = aeb_false_positive_count(collision_records)
+        class_histogram = obstacle_class_histogram(self._obstacle_records())
+
         return {
             "stop_location": location,
             "junction_cleared": cleared,
             "maneuver_sequence": sequence,
             "aeb_activations": aeb_count,
             "maneuver_verdict": maneuver_verdict(location) if location is not None else None,
+            "obstacle": {
+                "class_histogram": class_histogram,
+                "aeb_false_positives": aeb_false_positives,
+            },
         }
 
     def _compute_and_save_report(self):
