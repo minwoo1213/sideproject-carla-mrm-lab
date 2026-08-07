@@ -56,6 +56,9 @@ TEST(Policy, SensorLossShoulderAvailableButNotPreferredPromptStop) {   // should
 // System-level fault-class placeholder cascade rows (never produced at runtime yet —
 // no detection/injection wired up; enumerated taxonomy only). validCtx() avoids P1/P2
 // pre-empting the cascade so these exercise the new placeholder rows specifically.
+// Note: the four PROMPT_STOP cases pin the placeholder switch (without it they default
+// to the P9 EMERGENCY_STOP net and fail); the two EMERGENCY_STOP cases are intentionally
+// redundant with that net — they pin "not PROMPT_STOP", not switch presence.
 static BehaviorContext validCtx(){ BehaviorContext c; c.context_valid=true; c.in_odd=true; return c; }
 TEST(Policy, LocalizationLossPromptStop){ EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::LOCALIZATION_LOSS, validCtx(), BehaviorCfg{8.0f}), Maneuver::PROMPT_STOP); }
 TEST(Policy, PlanningFailurePromptStop){ EXPECT_EQ(select_maneuver(Mode::MRM, FaultClass::PLANNING_FAILURE, validCtx(), BehaviorCfg{8.0f}), Maneuver::PROMPT_STOP); }

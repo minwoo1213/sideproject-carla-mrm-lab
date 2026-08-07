@@ -8,6 +8,8 @@ static CollisionRisk risk(bool present, float dist, float closing, uint8_t cls) 
   r.obstacle_class=cls; r.ttc_s = closing>0.0f ? dist/closing : 1e9f; return r; }
 
 TEST(Aeb, NoObstaclePassThrough){ EXPECT_FLOAT_EQ(aeb_override(risk(false,50,8,1), Cmd{8,0.2f}, CFG).v, 8.0f); }
+TEST(Aeb, AbsentObstacleNeverBrakesEvenIfWouldTrip){ // present=false but closing/ttc/dist WOULD brake a VEHICLE if present -> pins the obstacle_present gate
+  EXPECT_FLOAT_EQ(aeb_override(risk(false,1.0f,8.0f,1), Cmd{8,0}, CFG).v, 8.0f); }
 TEST(Aeb, RecedingDoesNotBrake){ // closing<=0 => never brake even if close
   EXPECT_FLOAT_EQ(aeb_override(risk(true,2.0f,-1.0f,1), Cmd{8,0}, CFG).v, 8.0f); }
 TEST(Aeb, ApproachingVehicleTtcBrakes){ // ttc = 10/8 = 1.25 < 1.5
