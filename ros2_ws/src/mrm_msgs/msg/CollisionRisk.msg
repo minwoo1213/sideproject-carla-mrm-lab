@@ -2,3 +2,9 @@ std_msgs/Header header
 bool obstacle_present
 float32 distance_m
 float32 ttc_s
+float32 closing_speed_mps
+uint8 CLASS_UNKNOWN=0
+uint8 CLASS_VEHICLE=1
+uint8 CLASS_VRU=2
+uint8 CLASS_STATIC=3
+uint8 obstacle_class
