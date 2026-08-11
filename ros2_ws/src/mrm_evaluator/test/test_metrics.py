@@ -2,7 +2,7 @@ import numpy as np
 from mrm_evaluator.metrics import (
     time_to_stop, peak_decel, peak_jerk, mrm_trip_verdict,
     stop_location, junction_cleared, maneuver_sequence, aeb_activations,
-    maneuver_verdict,
+    maneuver_verdict, aeb_false_positive_count, obstacle_class_histogram,
 )
 
 
@@ -122,3 +122,68 @@ def test_maneuver_verdict_justified_when_stopped_in_lane():
 
 def test_maneuver_verdict_justified_when_stopped_at_safe_point():
     assert maneuver_verdict("at_safe_point") == "justified"
+
+
+def test_maneuver_verdict_justified_for_aeb_brake_against_approaching_vru():
+    assert maneuver_verdict(
+        aeb_activated=True, obstacle_class="VRU", closing_speed_mps=2.0
+    ) == "justified"
+
+
+def test_maneuver_verdict_questionable_for_aeb_brake_against_receding_obstacle():
+    assert maneuver_verdict(
+        aeb_activated=True, obstacle_class="VEHICLE", closing_speed_mps=-3.0
+    ) == "questionable"
+
+
+def test_maneuver_verdict_questionable_for_aeb_brake_with_zero_closing_speed():
+    # closing_speed_mps == 0 is not "approaching" (matches the AEB reflex's
+    # own `approaching = closing_speed_mps > 0` gate) -> conservative default.
+    assert maneuver_verdict(
+        aeb_activated=True, obstacle_class="STATIC", closing_speed_mps=0.0
+    ) == "questionable"
+
+
+# -- aeb_false_positive_count --------------------------------------------------
+
+def test_aeb_false_positive_count_counts_brakes_while_not_approaching():
+    records = [
+        {"cmd": 0.0, "cmd_planned": 2.0, "closing_speed_mps": -1.0},  # brake, receding -> FP
+        {"cmd": 0.0, "cmd_planned": 2.0, "closing_speed_mps": 3.0},   # brake, approaching -> ok
+        {"cmd": 2.0, "cmd_planned": 2.0, "closing_speed_mps": -1.0},  # no brake -> ok
+        {"cmd": 0.0, "cmd_planned": 1.5, "closing_speed_mps": 0.0},   # brake, closing==0 -> FP
+    ]
+    assert aeb_false_positive_count(records) == 2
+
+
+def test_aeb_false_positive_count_zero_when_all_brakes_are_approaching():
+    records = [
+        {"cmd": 0.0, "cmd_planned": 2.0, "closing_speed_mps": 5.0},
+        {"cmd": 0.0, "cmd_planned": 1.0, "closing_speed_mps": 0.5},
+    ]
+    assert aeb_false_positive_count(records) == 0
+
+
+def test_aeb_false_positive_count_empty_input():
+    assert aeb_false_positive_count([]) == 0
+
+
+# -- obstacle_class_histogram ---------------------------------------------------
+
+def test_obstacle_class_histogram_counts_present_obstacles_by_class():
+    records = [
+        {"obstacle_present": True, "obstacle_class": "VEHICLE"},
+        {"obstacle_present": True, "obstacle_class": "VRU"},
+        {"obstacle_present": True, "obstacle_class": "VEHICLE"},
+        {"obstacle_present": False, "obstacle_class": "VEHICLE"},  # not present -> ignored
+    ]
+    assert obstacle_class_histogram(records) == {"VEHICLE": 2, "VRU": 1}
+
+
+def test_obstacle_class_histogram_empty_when_no_obstacle_ever_present():
+    records = [{"obstacle_present": False, "obstacle_class": "STATIC"}]
+    assert obstacle_class_histogram(records) == {}
+
+
+def test_obstacle_class_histogram_empty_input():
+    assert obstacle_class_histogram([]) == {}

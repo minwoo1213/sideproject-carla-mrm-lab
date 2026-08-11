@@ -403,7 +403,7 @@ class CarlaBridgeNode(Node):
             self._pub_speed.publish(speed_msg)
             self._pub_cmd_nominal.publish(self._nominal_twist)
             self._publish_odd_context(stamp)
-            self._publish_collision_risk(stamp, frame, current_speed)
+            self._publish_collision_risk(stamp, frame)
 
             tick_count += 1
             if tick_count % 40 == 0:
@@ -627,15 +627,28 @@ class CarlaBridgeNode(Node):
 
     # -- /collision_risk -------------------------------------------------
 
-    def _publish_collision_risk(self, stamp, frame: int, ego_speed: float) -> None:
+    def _publish_collision_risk(self, stamp, frame: int) -> None:
         """Publish `/collision_risk` from the latest obstacle-sensor detection.
 
         obstacle_present is true only when the stashed detection is for the
         current (or immediately preceding) frame; a stale / absent detection
-        publishes the no-risk sentinels the AEB guard ignores. TTC is
-        distance / closing_speed, where closing_speed = ego_speed - obstacle
-        speed (the obstacle's velocity magnitude when readable, else ego_speed
-        so an unreadable obstacle yields ~zero closing -> no false imminent risk).
+        publishes the no-risk sentinels the AEB guard ignores (obstacle_class
+        UNKNOWN, closing_speed 0, TTC large).
+
+        For a live detection:
+          - `obstacle_class` is read from the detected actor's `type_id`
+            (`vehicle.*` -> VEHICLE, `walker.*` -> VRU, any other actor ->
+            STATIC, unreadable / absent -> UNKNOWN); it indexes the AEB guard's
+            per-class thresholds.
+          - `closing_speed_mps` is the relative velocity PROJECTED onto the
+            ego's forward axis, `(v_ego - v_obstacle) . forward`. Positive means
+            the gap is closing along where the ego points (approaching);
+            <= 0 means receding or crossing laterally. This is the signal the
+            direction-aware AEB reflex gates on, so a lead vehicle pulling away
+            or an actor crossing sideways is never read as an imminent closure.
+          - `ttc_s` is `distance / closing` only while closing exceeds the eps
+            floor; otherwise a large sentinel (no finite time-to-collision when
+            not actually closing).
         """
         msg = CollisionRisk()
         msg.header.stamp = stamp
@@ -644,26 +657,69 @@ class CarlaBridgeNode(Node):
         evt = self._latest_obstacle  # atomic read of the freshest event
         if evt is None or (frame - evt.frame) > _OBSTACLE_STALE_TICKS:
             msg.obstacle_present = False
+            msg.obstacle_class = CollisionRisk.CLASS_UNKNOWN
             msg.distance_m = float(self._detection_range)
+            msg.closing_speed_mps = 0.0
             msg.ttc_s = _LARGE_TTC_S
             self._pub_risk.publish(msg)
             return
 
-        distance = float(evt.distance)
-        obstacle_speed = ego_speed
         other = evt.other_actor
-        if other is not None:
-            try:
-                ov = other.get_velocity()
-                obstacle_speed = math.sqrt(ov.x * ov.x + ov.y * ov.y + ov.z * ov.z)
-            except RuntimeError:
-                obstacle_speed = ego_speed  # actor gone; assume it keeps pace
+        distance = float(evt.distance)
+        closing_speed = self._projected_closing_speed(other)
 
-        closing_speed = ego_speed - obstacle_speed
         msg.obstacle_present = True
+        msg.obstacle_class = self._classify_obstacle(other)
         msg.distance_m = distance
-        msg.ttc_s = float(distance / max(closing_speed, _CLOSING_SPEED_EPS))
+        msg.closing_speed_mps = float(closing_speed)
+        if closing_speed > _CLOSING_SPEED_EPS:
+            msg.ttc_s = float(distance / max(closing_speed, _CLOSING_SPEED_EPS))
+        else:
+            msg.ttc_s = _LARGE_TTC_S
         self._pub_risk.publish(msg)
+
+    @staticmethod
+    def _classify_obstacle(other) -> int:
+        """Map a detected actor's `type_id` to a CollisionRisk CLASS_* constant.
+
+        `vehicle.*` -> VEHICLE, `walker.*` -> VRU, any other readable actor ->
+        STATIC (props, static meshes, etc.); a missing actor or an unreadable
+        `type_id` (actor destroyed between detection and publish) -> UNKNOWN.
+        """
+        if other is None:
+            return CollisionRisk.CLASS_UNKNOWN
+        try:
+            type_id = other.type_id
+        except RuntimeError:
+            return CollisionRisk.CLASS_UNKNOWN  # actor gone
+        if type_id.startswith("vehicle."):
+            return CollisionRisk.CLASS_VEHICLE
+        if type_id.startswith("walker."):
+            return CollisionRisk.CLASS_VRU
+        return CollisionRisk.CLASS_STATIC
+
+    def _projected_closing_speed(self, other) -> float:
+        """Closing speed projected onto the ego's forward axis (m/s).
+
+        `(v_ego - v_obstacle) . forward`, where `forward` is the ego's forward
+        unit vector. Positive => approaching along the ego's heading; <= 0 =>
+        receding or crossing. A missing actor or an unreadable velocity yields
+        0.0 (treated as pacing the ego), so an unidentifiable detection cannot
+        manufacture a false imminent closure -- it just fails the AEB reflex's
+        `closing_speed_mps > 0` gate.
+        """
+        if other is None:
+            return 0.0
+        try:
+            v_obstacle = other.get_velocity()
+        except RuntimeError:
+            return 0.0  # actor gone; assume it paces the ego -> no closure
+        forward = self._ego.get_transform().get_forward_vector()
+        v_ego = self._ego.get_velocity()
+        rel_x = v_ego.x - v_obstacle.x
+        rel_y = v_ego.y - v_obstacle.y
+        rel_z = v_ego.z - v_obstacle.z
+        return rel_x * forward.x + rel_y * forward.y + rel_z * forward.z
 
     def _lidar_to_pc2(self, lidar_meas, stamp) -> PointCloud2:
         """Convert a CARLA LiDAR measurement to a ROS PointCloud2.

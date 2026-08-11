@@ -118,10 +118,68 @@ def aeb_activations(cmd: np.ndarray, cmd_planned: np.ndarray) -> int:
     return int(np.count_nonzero(zero_cmd & planned_motion))
 
 
-def maneuver_verdict(location: str) -> str:
-    """Was the selected maneuver appropriate for where it stopped? Justified
-    unless the vehicle stopped inside a junction -- the one outcome the
-    behavior policy's P1 clear-the-conflict-zone rule exists to avoid.
-    `location` is a `stop_location(...)` result.
+def maneuver_verdict(
+    location: str | None = None,
+    *,
+    aeb_activated: bool = False,
+    obstacle_class: str | None = None,
+    closing_speed_mps: float | None = None,
+) -> str:
+    """Was the selected stopping action appropriate? Two contexts share this
+    verdict, selected by `aeb_activated`:
+
+    - Stop-location verdict (default, `aeb_activated=False`) -- was the
+      behavior-policy MRM maneuver appropriate for where it stopped?
+      Justified unless the vehicle stopped inside a junction -- the one
+      outcome the policy's P1 clear-the-conflict-zone rule exists to avoid.
+      `location` is a `stop_location(...)` result.
+    - AEB-cause verdict (`aeb_activated=True`) -- was an AEB reflex brake
+      appropriate for the obstacle it braked for? Justified only when the
+      obstacle was actually approaching (`closing_speed_mps > 0`, e.g. an
+      approaching VRU); questionable when it braked for a
+      receding/non-approaching obstacle (`closing_speed_mps <= 0`) -- the
+      over-brake `aeb_false_positive_count` flags. `obstacle_class` is
+      documentation-only context here: the direction alone gates the
+      verdict, mirroring the AEB reflex's own class-agnostic
+      `approaching = closing_speed_mps > 0` gate (`aeb_reflex.cpp`).
     """
+    if aeb_activated:
+        approaching = closing_speed_mps is not None and closing_speed_mps > 0.0
+        return "justified" if approaching else "questionable"
     return "questionable" if location == "in_junction" else "justified"
+
+
+def aeb_false_positive_count(records: list[dict]) -> int:
+    """Count AEB activations (`cmd` ~= 0 while `cmd_planned` > 0, the
+    `aeb_activations` override signature) where the concurrent
+    `closing_speed_mps` <= 0 -- the AEB braked for an obstacle that was not
+    actually approaching (over-brake / false positive; the §2 direction-aware
+    gate is meant to drive this to zero). Each record is a dict with keys
+    `cmd`, `cmd_planned`, `closing_speed_mps` (index-aligned samples, see
+    `EvaluatorNode._align_cmd_planned_collision`).
+    """
+    count = 0
+    for record in records:
+        zero_cmd = abs(record["cmd"]) <= 1e-3
+        planned_motion = record["cmd_planned"] > 1e-3
+        not_approaching = record["closing_speed_mps"] <= 0.0
+        if zero_cmd and planned_motion and not_approaching:
+            count += 1
+    return count
+
+
+def obstacle_class_histogram(records: list[dict]) -> dict[str, int]:
+    """Count `/collision_risk.obstacle_class` occurrences across samples
+    where `obstacle_present` is true. Each record is a dict with keys
+    `obstacle_present` (bool) and `obstacle_class` (class name string, e.g.
+    "VEHICLE"). Returns a dict of only the classes actually observed, e.g.
+    `{"VEHICLE": 2, "VRU": 1}` -- an absent class means zero occurrences,
+    not an explicit 0 entry.
+    """
+    histogram: dict[str, int] = {}
+    for record in records:
+        if not record["obstacle_present"]:
+            continue
+        obstacle_class = record["obstacle_class"]
+        histogram[obstacle_class] = histogram.get(obstacle_class, 0) + 1
+    return histogram

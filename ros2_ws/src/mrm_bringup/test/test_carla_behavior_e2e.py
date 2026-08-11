@@ -172,6 +172,53 @@ _AEB_COINCIDENCE_S = 0.15
 # Speed (m/s) at/below which we consider the ego physically stopped.
 _EPS_STOP_MPS = 0.2
 
+# --- receding_vehicle_no_brake thresholds -----------------------------------
+# The lead vehicle is spawned this far ahead of the ego (m): well inside the
+# 30 m obstacle-sensor range yet clear of a spawn collision with the moving ego.
+_RECEDE_SPAWN_AHEAD_M = 12.0
+# Sustained forward speed (m/s) re-asserted on the lead every observe iteration
+# via set_target_velocity, so it durably outruns the autopilot ego (~8 m/s) and
+# the projected closing speed stays firmly negative (receding) for the whole
+# window -- far more deterministic than TM autopilot, which only pulls away
+# weakly and lets the ego catch back up.
+_RECEDE_TARGET_SPEED_MPS = 16.0
+# Observation window (s) over which the lead is held receding and /cmd watched.
+_RECEDE_OBSERVE_S = 6.0
+# Minimum receding-VEHICLE /collision_risk samples required before the "AEB never
+# braked" claim is trusted (proves a genuinely observed receding lead, not a
+# one-frame blip). ~0.75 s of a 20 Hz stream.
+_RECEDE_MIN_RECEDING_SAMPLES = 15
+# A /collision_risk sample counts as "receding" when its projected closing speed
+# is at/below this (m/s): 0.0 is the exact direction boundary the AEB reflex
+# gates on (approaching == closing_speed_mps > 0).
+_RECEDE_CLOSING_MAX_MPS = 0.0
+# ...and at least one receding sample must be this negative (m/s) to prove the
+# lead is genuinely pulling away, not merely pacing the ego at ~0 closing.
+_RECEDE_GENUINE_CLOSING_MPS = -1.0
+
+# --- vru_approaching_earlier_brake thresholds --------------------------------
+# The walker is spawned this far ahead (m): far enough that the ego first sees it
+# while TTC is still in the VRU-only brake band (below), close enough to stay in
+# the sensor's forward cone through the approach.
+_VRU_SPAWN_AHEAD_M = 18.0
+# Observation window (s) covering the approach (the autopilot ego brakes for the
+# walker on its own, so closing decays; the VRU-only band is early in this).
+_VRU_OBSERVE_S = 5.0
+# Minimum VRU /collision_risk samples required to trust the classification.
+_VRU_MIN_SAMPLES = 10
+
+# Per-class AEB thresholds MIRRORED from config/aeb.yaml (aeb_guard section) --
+# named constants (not magic numbers) so the "VRU brakes earlier than a vehicle
+# would" assertion can pin a sample to the band where a VRU trips but a VEHICLE
+# does not. MUST stay in sync with config/aeb.yaml.
+_TTC_VEHICLE_S = 1.5
+_TTC_VRU_S = 3.0
+_MIN_DIST_VEHICLE_M = 3.0
+_MIN_DIST_VRU_M = 8.0
+# /cmd_planned above this counts as "the planner is commanding motion"; a /cmd
+# above this counts as "the planner's motion command passed the AEB gate unbraked".
+_CMD_MOTION_MIN_MPS = 0.5
+
 _MODE_NAME = {
     AdsMode.NOMINAL: 'NOMINAL', AdsMode.DEGRADED: 'DEGRADED', AdsMode.MRM: 'MRM',
     AdsMode.MRC: 'MRC', AdsMode.RECOVERY: 'RECOVERY',
@@ -232,6 +279,14 @@ def _restore_carla_async(host: str = CARLA_HOST, port: int = CARLA_PORT) -> None
                     actor.destroy()
                 except Exception:  # noqa: BLE001 - best-effort cleanup
                     pass
+        # This test world spawns no legitimate pedestrians, so any walker is a
+        # stray from a crashed VRU-scenario run: sweep it too so a frozen walker
+        # left in a lane cannot trip the next run's forward obstacle sensor.
+        for actor in world.get_actors().filter('walker.*'):
+            try:
+                actor.destroy()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
     except Exception:  # noqa: BLE001 - best-effort safety net
         pass
 
@@ -308,11 +363,16 @@ class TestCarlaBehaviorE2E(unittest.TestCase):
         self.node.create_subscription(
             Float32, '/carla/ego_speed',
             lambda m: self.speed_samples.append((time.time(), m.data)), 20)
-        # (wall_time, obstacle_present) for every /collision_risk message.
+        # Per /collision_risk message: (wall_time, obstacle_present, obstacle_class,
+        # closing_speed_mps, distance_m, ttc_s). The obstacle-class scenarios read
+        # the class/closing/geometry fields; the junction AEB scenario reads only
+        # (t, present) via *_ unpacking.
         self.risk_samples = []
         self.node.create_subscription(
             CollisionRisk, '/collision_risk',
-            lambda m: self.risk_samples.append((time.time(), m.obstacle_present)), 20)
+            lambda m: self.risk_samples.append(
+                (time.time(), m.obstacle_present, m.obstacle_class,
+                 m.closing_speed_mps, m.distance_m, m.ttc_s)), 20)
         # (wall_time, v) for /cmd_planned (arbiter output) and /cmd (aeb output).
         self.planned_samples = []
         self.node.create_subscription(
@@ -824,7 +884,7 @@ class TestCarlaBehaviorE2E(unittest.TestCase):
         self._collect(_POST_INJECT_OBSERVE_S)
 
         # (b) The forward obstacle sensor tripped: /collision_risk saw the vehicle.
-        obstacle_seen = any(present for t, present in self.risk_samples if t >= t_inject)
+        obstacle_seen = any(present for t, present, *_ in self.risk_samples if t >= t_inject)
         self.assertTrue(
             obstacle_seen,
             '/collision_risk.obstacle_present was never True after the obstacle was '
@@ -894,10 +954,291 @@ class TestCarlaBehaviorE2E(unittest.TestCase):
                 continue
             obstacle_here = any(
                 present and abs(tr - tp) <= _AEB_COINCIDENCE_S
-                for tr, present in self.risk_samples)
+                for tr, present, *_ in self.risk_samples)
             if obstacle_here:
                 return (tp, planned_v, cmd_v)
         return None
+
+    # -- Scenario 3/4 shared helpers (obstacle-class AEB) ----------------
+
+    def _cmd_at(self, t):
+        """Nearest /cmd linear.x within _AEB_COINCIDENCE_S of wall time t, else None."""
+        if not self.cmd_samples:
+            return None
+        tc, v = min(self.cmd_samples, key=lambda r: abs(r[0] - t))
+        return v if abs(tc - t) <= _AEB_COINCIDENCE_S else None
+
+    def _planned_at(self, t):
+        """Nearest /cmd_planned linear.x within _AEB_COINCIDENCE_S of t, else None."""
+        if not self.planned_samples:
+            return None
+        tp, v = min(self.planned_samples, key=lambda r: abs(r[0] - t))
+        return v if abs(tp - t) <= _AEB_COINCIDENCE_S else None
+
+    def _ensure_carla_world(self):
+        """Lazily create the test-side carla client and return its world."""
+        import carla
+        if self._carla_client is None:
+            self._carla_client = carla.Client(CARLA_HOST, CARLA_PORT)
+            self._carla_client.set_timeout(15.0)
+        return self._carla_client.get_world()
+
+    def _transform_ahead(self, world, dist_m):
+        """Walk the ego's lane forward ~dist_m and return (transform, forward, walked).
+
+        Mirrors _spawn_obstacle_in_junction_ahead's in-lane waypoint walk so an
+        obstacle lands in the ego's own lane even around a curve.
+        """
+        import carla
+        ego = self._find_ego(world)
+        self.assertIsNotNone(ego, 'could not find the ego to place the obstacle')
+        cmap = world.get_map()
+        wp = cmap.get_waypoint(ego.get_location(), project_to_road=True,
+                               lane_type=carla.LaneType.Driving)
+        walked = 0.0
+        step = 1.0
+        while walked < dist_m:
+            nxts = wp.next(step)
+            if not nxts:
+                break
+            wp = nxts[0]
+            walked += step
+        return wp.transform, wp.transform.get_forward_vector(), walked
+
+    def _spawn_receding_lead(self, dist_m):
+        """Spawn a lead vehicle dist_m ahead and give it an immediate forward push
+        so it is already receding on its first detection. Physics stays ON so
+        set_target_velocity (re-asserted each observe tick) durably drives it away
+        from the ego. Returns (actor, forward_vector, walked)."""
+        import carla
+        world = self._ensure_carla_world()
+        transform, forward, walked = self._transform_ahead(world, dist_m)
+        transform.location.z += 0.3  # lift off the road so it doesn't spawn into it
+        bp = world.get_blueprint_library().filter('vehicle.tesla.model3')[0]
+        bp.set_attribute('role_name', 'obstacle')
+        lead = world.try_spawn_actor(bp, transform)
+        if lead is not None:
+            try:
+                lead.set_target_velocity(carla.Vector3D(
+                    forward.x * _RECEDE_TARGET_SPEED_MPS,
+                    forward.y * _RECEDE_TARGET_SPEED_MPS, 0.0))
+            except Exception:  # noqa: BLE001 - best-effort initial push
+                pass
+        return lead, forward, walked
+
+    def _spawn_frozen_walker(self, dist_m):
+        """Spawn a physics-frozen pedestrian dist_m ahead in the ego's lane so the
+        forward obstacle sensor reports it as CLASS_VRU while the ego closes on it.
+        Returns (actor, walked)."""
+        world = self._ensure_carla_world()
+        transform, _forward, walked = self._transform_ahead(world, dist_m)
+        transform.location.z += 1.0  # lift a pedestrian clear of the road surface
+        bp = world.get_blueprint_library().filter('walker.pedestrian.*')[0]
+        walker = world.try_spawn_actor(bp, transform)
+        if walker is not None:
+            try:
+                walker.set_simulate_physics(False)  # rock-steady in the lane
+            except Exception:  # noqa: BLE001 - best-effort freeze
+                pass
+        return walker, walked
+
+    def _await_open_lane(self):
+        """Gate: ego moving at the injection speed on a NON-junction driving lane,
+        so an obstacle placed ahead sits on a straight-ish approach. Reuses
+        _await_gate's mid-search premature-trip retry semantics."""
+        return self._await_gate(
+            lambda in_junction, dist, speed:
+                (not in_junction) and speed >= _INJECT_SPEED_GATE_MPS,
+            'ego moving on an open (non-junction) lane')
+
+    # -- Scenario 3: receding_vehicle_no_brake ---------------------------
+
+    def test_receding_vehicle_no_brake_keeps_cmd(self):
+        """A lead VEHICLE pulling away (closing<=0) must NOT trip the AEB: /cmd
+        follows the planner's motion command instead of being hard-braked to 0.
+        Proves the SAFETY_CASE §2 over-brake fix -- the direction-aware AebReflex
+        (T2) -- survives the full real-sim loop: a receding/opening actor is never
+        read as an imminent closure.
+
+        NOMINAL throughout (no fault injected): behavior_selector emits NONE, the
+        arbiter passes the constant nominal target onto /cmd_planned, so /cmd is
+        binary -- the nominal target when the AEB holds off, 0 only if it fires.
+        The bridge ignores /cmd under autopilot in NOMINAL, so the assertions are
+        on the /cmd TOPIC (what the guard decided), not on ego motion.
+
+        Scope (honest, mirrors aeb_in_junction): this proves the direction gate
+        end-to-end on a genuinely-present, nearby receding VEHICLE. The pure
+        per-class distance corner (dist < min_dist while receding) is exhaustively
+        covered by mrm_aeb's unit tests; here TTC is the receding sentinel because
+        closing<=0, exactly as the bridge computes it."""
+        def _drive_to_setup():
+            v = self._await_open_lane()
+            lead, forward, walked = self._spawn_receding_lead(_RECEDE_SPAWN_AHEAD_M)
+            self.obstacle = lead
+            self.assertIsNotNone(
+                lead, f'failed to spawn the receding lead {_RECEDE_SPAWN_AHEAD_M:.1f}m '
+                f'ahead of the ego (spawn point occupied?)')
+            print(f'[behavior-e2e] receding_no_brake: lead spawned {walked:.1f}m ahead @ '
+                  f'ego {v:.2f} m/s; holding it away at {_RECEDE_TARGET_SPEED_MPS:.0f} m/s',
+                  flush=True)
+            return (time.time(), lead, forward)
+
+        t_spawn, lead, forward = self.bring_up_and_reach_injection(_drive_to_setup)
+
+        # Hold the lead receding and watch /cmd across the observation window.
+        import carla
+        target = carla.Vector3D(forward.x * _RECEDE_TARGET_SPEED_MPS,
+                                forward.y * _RECEDE_TARGET_SPEED_MPS, 0.0)
+        end = time.time() + _RECEDE_OBSERVE_S
+        while time.time() < end:
+            try:
+                lead.set_target_velocity(target)
+            except Exception:  # noqa: BLE001 - lead may leave range / be torn down
+                pass
+            self._spin(0.05)
+
+        # (a) The pipeline stayed NOMINAL -- no spurious MRM/MRC -- so /cmd_planned
+        # is the passed-through nominal target and any /cmd==0 could only be the AEB.
+        bad_modes = [_MODE_NAME.get(m) for t, m, _f in self.mode_samples
+                     if t >= t_spawn and m in (AdsMode.MRM, AdsMode.MRC)]
+        self.assertEqual(
+            bad_modes, [],
+            f'pipeline left NOMINAL during the receding observation (saw {bad_modes}); '
+            f'a mode override would confound the AEB /cmd attribution')
+
+        # (b) The lead was detected as a receding VEHICLE for a sustained window.
+        receding = [(t, cs, d, ttc) for (t, p, cls, cs, d, ttc) in self.risk_samples
+                    if t >= t_spawn and p and cls == CollisionRisk.CLASS_VEHICLE
+                    and cs <= _RECEDE_CLOSING_MAX_MPS]
+        self.assertGreaterEqual(
+            len(receding), _RECEDE_MIN_RECEDING_SAMPLES,
+            f'did not observe a sustained receding VEHICLE: only {len(receding)} samples '
+            f'with class==VEHICLE and closing<=0 (risk classes seen while present: '
+            f'{sorted({cls for _t, p, cls, *_r in self.risk_samples if p})})')
+        min_closing = min(cs for _t, cs, _d, _ttc in receding)
+        self.assertLessEqual(
+            min_closing, _RECEDE_GENUINE_CLOSING_MPS,
+            f'lead never genuinely receded (min closing {min_closing:+.2f} m/s > '
+            f'{_RECEDE_GENUINE_CLOSING_MPS}) -- was it actually pulling away?')
+
+        # (c) THE PROOF: at no receding moment did the AEB force /cmd to 0. Match
+        # each receding-VEHICLE risk sample to the nearest /cmd; a braked one is a
+        # violation, a motion one corroborates the planner command reached the gate.
+        braked = []
+        moving_cmd = 0
+        for (t, cs, d, ttc) in receding:
+            cmd_v = self._cmd_at(t)
+            if cmd_v is None:
+                continue
+            if cmd_v <= _AEB_CMD_BRAKE_MAX_MPS:
+                braked.append((round(cs, 2), round(d, 2), round(cmd_v, 2)))
+            elif cmd_v > _CMD_MOTION_MIN_MPS:
+                moving_cmd += 1
+        self.assertEqual(
+            braked, [],
+            f'AEB hard-braked /cmd to 0 while the VEHICLE was RECEDING (closing<=0) -- '
+            f'the over-brake the §2 fix forbids. Offending (closing,dist,cmd): {braked[:10]}')
+        self.assertGreater(
+            moving_cmd, 0,
+            'no receding-sample /cmd carried motion -- cannot confirm the planner '
+            'command actually passed through the AEB gate unbraked')
+        dmin = min(d for _t, _cs, d, _ttc in receding)
+        print(f'[behavior-e2e] receding_no_brake PROVEN: {len(receding)} receding VEHICLE '
+              f'samples (min closing {min_closing:+.2f} m/s, nearest {dmin:.1f} m), AEB never '
+              f'forced /cmd to 0; {moving_cmd} carried motion through the gate', flush=True)
+
+    # -- Scenario 4: vru_approaching_earlier_brake -----------------------
+
+    def test_vru_approaching_brakes_earlier_than_vehicle(self):
+        """A pedestrian (CLASS_VRU) approaching in-path must trip the AEB EARLIER
+        (larger TTC / distance margin) than a vehicle would. Proves the per-class,
+        direction-aware AebReflex (T2) + the bridge's type_id classification (T3)
+        end-to-end: the guard reads the walker as a VRU and hard-brakes /cmd at a
+        range where a VEHICLE-classed obstacle would still be let through.
+
+        NOMINAL throughout (no fault injected): /cmd_planned carries the constant
+        nominal target, so /cmd==0 is unambiguously the AEB gate (not the planner),
+        and the autopilot ego brakes for the pedestrian on its own so there is no
+        collision to muddy the run. Assertions are on the /cmd TOPIC."""
+        def _drive_to_setup():
+            v = self._await_open_lane()
+            walker, walked = self._spawn_frozen_walker(_VRU_SPAWN_AHEAD_M)
+            self.obstacle = walker
+            self.assertIsNotNone(
+                walker, f'failed to spawn the walker {_VRU_SPAWN_AHEAD_M:.1f}m ahead '
+                f'of the ego (spawn point occupied?)')
+            print(f'[behavior-e2e] vru_earlier: walker spawned {walked:.1f}m ahead @ ego '
+                  f'{v:.2f} m/s; observing the approach', flush=True)
+            return time.time()
+
+        t_spawn = self.bring_up_and_reach_injection(_drive_to_setup)
+
+        # Watch the approach (the ego's own autopilot decelerates for the walker).
+        self._spin(_VRU_OBSERVE_S)
+
+        # (a) Stayed NOMINAL -> /cmd_planned is the nominal target, /cmd==0 == AEB.
+        bad_modes = [_MODE_NAME.get(m) for t, m, _f in self.mode_samples
+                     if t >= t_spawn and m in (AdsMode.MRM, AdsMode.MRC)]
+        self.assertEqual(
+            bad_modes, [],
+            f'pipeline left NOMINAL during the VRU approach (saw {bad_modes})')
+
+        # (b) The pedestrian was classified CLASS_VRU while present.
+        vru_present = [(t, cs, d, ttc) for (t, p, cls, cs, d, ttc) in self.risk_samples
+                       if t >= t_spawn and p and cls == CollisionRisk.CLASS_VRU]
+        self.assertGreaterEqual(
+            len(vru_present), _VRU_MIN_SAMPLES,
+            f'walker not classified CLASS_VRU enough: only {len(vru_present)} samples '
+            f'(risk classes seen while present: '
+            f'{sorted({cls for _t, p, cls, *_r in self.risk_samples if p})})')
+
+        # (c) It was seen APPROACHING (closing>0) -- the direction the reflex acts on.
+        approaching = [(t, cs, d, ttc) for (t, cs, d, ttc) in vru_present if cs > 0.0]
+        self.assertTrue(
+            approaching,
+            'the VRU was never seen approaching (closing>0) -- cannot exercise the AEB')
+
+        # (d) THE PROOF: gather every moment where the obstacle is an approaching
+        # VRU in the band where a VEHICLE would NOT brake yet (ttc>ttc_vehicle AND
+        # dist>min_dist_vehicle) yet a VRU DOES (ttc<=ttc_vru OR dist<=min_dist_vru)
+        # and the AEB held /cmd at 0 while the planner (/cmd_planned) still commanded
+        # motion. That band is exactly the VRU's larger margin, and /cmd==0 there
+        # with /cmd_planned>0 shows the AEB -- not the planner -- did the braking.
+        #
+        # We collect ALL such samples rather than take the first: the fast ego's
+        # very first detection can land right at the ttc_vehicle edge (~1.55 s),
+        # but as the ego decelerates for the walker the AEB keeps holding /cmd at 0
+        # deep in the band (e.g. dist ~5 m -- inside min_dist_vru=8 but well outside
+        # a vehicle's min_dist=3 -- and ttc back up ~2 s). Requiring only that the
+        # SET is non-empty makes the pass robust to where the first frame lands; we
+        # then report the clearest in-band sample (largest TTC <= ttc_vru).
+        proofs = []
+        for (t, cs, d, ttc) in approaching:
+            fires_as_vru = ttc <= _TTC_VRU_S or d <= _MIN_DIST_VRU_M
+            vehicle_would_not = ttc > _TTC_VEHICLE_S and d > _MIN_DIST_VEHICLE_M
+            if not (fires_as_vru and vehicle_would_not):
+                continue
+            cmd_v = self._cmd_at(t)
+            planned_v = self._planned_at(t)
+            if (cmd_v is not None and cmd_v <= _AEB_CMD_BRAKE_MAX_MPS
+                    and planned_v is not None and planned_v > _CMD_MOTION_MIN_MPS):
+                proofs.append((cs, d, ttc, cmd_v, planned_v))
+        self.assertTrue(
+            proofs,
+            'no sample where the AEB braked /cmd to 0 on an APPROACHING VRU in the '
+            'VRU-only band (a vehicle at the same TTC/distance would not have braked) '
+            f'while the planner commanded motion. approaching-VRU (closing,dist,ttc): '
+            f'{[(round(cs, 1), round(d, 1), round(ttc, 1)) for _t, cs, d, ttc in approaching][:12]}')
+        # Report the clearest demonstrator: the largest TTC still within the VRU TTC
+        # band (a crisp "a vehicle would not fire on TTC here"); fall back to the
+        # largest TTC overall (a pure distance-gate demonstrator) if none is <=ttc_vru.
+        in_band = [p for p in proofs if p[2] <= _TTC_VRU_S]
+        cs, d, ttc, cmd_v, planned_v = max(in_band or proofs, key=lambda p: p[2])
+        print(f'[behavior-e2e] vru_earlier PROVEN ({len(proofs)} VRU-only-band brake '
+              f'samples): AEB braked /cmd={cmd_v:.2f} on an approaching VRU at dist={d:.1f} m, '
+              f'ttc={ttc:.2f} s (closing={cs:+.2f}) -- a VEHICLE needs ttc<={_TTC_VEHICLE_S} '
+              f'or dist<={_MIN_DIST_VEHICLE_M}, so it would NOT have braked here -- while '
+              f'/cmd_planned={planned_v:.2f}', flush=True)
 
 
 @launch_testing.post_shutdown_test()
