@@ -8,12 +8,21 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from geometry_msgs.msg import Twist
-from mrm_msgs.msg import AdsMode, Health
+from mrm_msgs.msg import AdsMode, CollisionRisk, Health, MrmManeuver, OddContext
 
-from mrm_evaluator.metrics import time_to_stop, peak_decel, peak_jerk, mrm_trip_verdict
+from mrm_evaluator.metrics import (
+    time_to_stop, peak_decel, peak_jerk, mrm_trip_verdict,
+    stop_location, junction_cleared, maneuver_sequence, aeb_activations,
+    maneuver_verdict,
+)
 
 MODE_NAMES = {0: "NOMINAL", 1: "DEGRADED", 2: "MRM", 3: "MRC", 4: "RECOVERY"}
 HEALTH_NAMES = {0: "OK", 1: "SUSPECT", 2: "LOST"}
+MANEUVER_NAMES = {
+    0: "NONE", 1: "PROMPT_STOP", 2: "DEFERRED_TO_SAFE_POINT",
+    3: "CLEAR_CONFLICT_ZONE", 4: "EMERGENCY_STOP", 5: "LIMP_TO_SAFE_EXIT",
+    6: "CREEP_TO_SHOULDER_EDGE", 7: "REDUCED_SPEED_CONTINUE",
+}
 
 
 class EvaluatorNode(Node):
@@ -30,6 +39,13 @@ class EvaluatorNode(Node):
         self.speeds = []
         self.modes = []
         self.healths = []
+        # Behavior-layer buffers (only populated when pipeline_behavior wires
+        # behavior_selector/aeb_guard; empty otherwise -> metrics degrade
+        # gracefully, see _compute_and_save_report).
+        self.cmd_planned = []      # (t, linear.x)
+        self.odd_contexts = []     # (t, in_junction, dist_to_safe_stop_m)
+        self.maneuvers = []        # (t, maneuver_name)
+        self.collision_risks = []  # (t, obstacle_present)
 
         # Rosbag2 recording. output_dir is repo/cwd-relative by default
         # ("reports"), matching the .gitignore'd reports/ convention used by
@@ -53,13 +69,30 @@ class EvaluatorNode(Node):
         self.create_subscription(
             Health, "/health", self._on_health, qos_profile=10
         )
+        # Behavior-layer topics (pipeline_behavior only; simply never fire on
+        # other pipelines, leaving the buffers above empty).
+        self.create_subscription(
+            Twist, "/cmd_planned", self._on_cmd_planned, qos_profile=10
+        )
+        self.create_subscription(
+            OddContext, "/odd_context", self._on_odd_context, qos_profile=10
+        )
+        self.create_subscription(
+            MrmManeuver, "/mrm_maneuver", self._on_maneuver, qos_profile=10
+        )
+        self.create_subscription(
+            CollisionRisk, "/collision_risk", self._on_collision_risk, qos_profile=10
+        )
 
         self.get_logger().info(f"Evaluator initialized. Reports: {self.episode_dir}")
 
     def _start_rosbag_recording(self):
         """Start recording a rosbag2."""
         bag_path = str(self.episode_dir / "episode.bag")
-        topics = ["/cmd", "/ads_mode", "/health", "/lidar", "/comms_heartbeat"]
+        topics = [
+            "/cmd", "/ads_mode", "/health", "/lidar", "/comms_heartbeat",
+            "/cmd_planned", "/odd_context", "/mrm_maneuver", "/collision_risk",
+        ]
         cmd = ["ros2", "bag", "record", "-o", bag_path] + topics
         try:
             self.bag_process = subprocess.Popen(
@@ -86,6 +119,27 @@ class EvaluatorNode(Node):
         health_name = HEALTH_NAMES.get(msg.status, "UNKNOWN")
         self.healths.append((t, health_name))
 
+    def _on_cmd_planned(self, msg: Twist):
+        """Record the arbiter's pre-AEB planned command (speed is linear.x)."""
+        t = self.get_clock().now().nanoseconds * 1e-9
+        self.cmd_planned.append((t, msg.linear.x))
+
+    def _on_odd_context(self, msg: OddContext):
+        """Record ODD/road geometry context (in_junction + safe-stop lookahead)."""
+        t = self.get_clock().now().nanoseconds * 1e-9
+        self.odd_contexts.append((t, bool(msg.in_junction), float(msg.dist_to_safe_stop_m)))
+
+    def _on_maneuver(self, msg: MrmManeuver):
+        """Record the selected MRM maneuver."""
+        t = self.get_clock().now().nanoseconds * 1e-9
+        maneuver_name = MANEUVER_NAMES.get(msg.maneuver, "UNKNOWN")
+        self.maneuvers.append((t, maneuver_name))
+
+    def _on_collision_risk(self, msg: CollisionRisk):
+        """Record the independent forward-obstacle collision risk channel."""
+        t = self.get_clock().now().nanoseconds * 1e-9
+        self.collision_risks.append((t, bool(msg.obstacle_present)))
+
     def _build_verdict_series(self):
         """Build index-aligned mode/health series for mrm_trip_verdict.
 
@@ -109,6 +163,76 @@ class EvaluatorNode(Node):
 
         return mode_series, health_series
 
+    def _mrm_start_time(self, default_time: float) -> float:
+        """First timestamp at which `/ads_mode` reported MRM, or
+        `default_time` (episode start) if MRM was never entered."""
+        sorted_modes = sorted(self.modes, key=lambda item: item[0])
+        for t, name in sorted_modes:
+            if name == "MRM":
+                return t
+        return default_time
+
+    def _align_cmd_planned(self):
+        """Index-aligned (`/cmd`, `/cmd_planned`) arrays for `aeb_activations`:
+        for each `/cmd` sample, the most-recently-seen `/cmd_planned` value
+        at/before that time (0.0 default if none seen yet) -- mirrors
+        `_build_verdict_series`'s mode/health alignment.
+        """
+        sorted_cmd = sorted(self.speeds, key=lambda item: item[0])
+        sorted_planned = sorted(self.cmd_planned, key=lambda item: item[0])
+
+        cmd_arr = np.array([v for _, v in sorted_cmd])
+
+        planned_vals = []
+        p_idx = 0
+        last_planned = 0.0
+        for cmd_t, _ in sorted_cmd:
+            while p_idx < len(sorted_planned) and sorted_planned[p_idx][0] <= cmd_t:
+                last_planned = sorted_planned[p_idx][1]
+                p_idx += 1
+            planned_vals.append(last_planned)
+
+        return cmd_arr, np.array(planned_vals)
+
+    def _build_behavior_report(self, times_arr, stop_time):
+        """Compute the `behavior` block for report.json (Task 10): stop
+        location, whether a junction was cleared before stopping, the
+        maneuver transition history, AEB gate override count, and the
+        maneuver-appropriateness verdict. Degrades gracefully to empty/None
+        defaults on pipelines that don't wire the behavior layer (no
+        `/odd_context` / `/mrm_maneuver` / `/cmd_planned` -> empty buffers).
+        """
+        sorted_odd = sorted(self.odd_contexts, key=lambda item: item[0])
+        odd_times = np.array([t for t, _, _ in sorted_odd])
+        odd_in_junction = np.array([j for _, j, _ in sorted_odd])
+        odd_dist_safe = np.array([d for _, _, d in sorted_odd])
+
+        if np.isnan(stop_time):
+            # Never came to a stop: stop-location/junction-cleared/verdict
+            # are not meaningful.
+            location = None
+            cleared = False
+        else:
+            location = stop_location(odd_times, odd_in_junction, odd_dist_safe, stop_time)
+            mrm_start = self._mrm_start_time(default_time=float(times_arr[0]))
+            cleared = junction_cleared(odd_times, odd_in_junction, mrm_start, stop_time)
+
+        maneuver_names = [
+            name for _, name in sorted(self.maneuvers, key=lambda item: item[0])
+        ]
+        sequence = maneuver_sequence(maneuver_names)
+
+        cmd_arr, planned_arr = self._align_cmd_planned()
+        aeb_count = aeb_activations(cmd_arr, planned_arr)
+
+        return {
+            "stop_location": location,
+            "junction_cleared": cleared,
+            "maneuver_sequence": sequence,
+            "aeb_activations": aeb_count,
+            "maneuver_verdict": maneuver_verdict(location) if location is not None else None,
+        }
+
     def _compute_and_save_report(self):
         """Compute metrics and save report.json."""
         if not self.speeds:
@@ -126,11 +250,14 @@ class EvaluatorNode(Node):
         mode_series, health_series = self._build_verdict_series()
         verdict = mrm_trip_verdict(mode_series, health_series)
 
+        behavior = self._build_behavior_report(times_arr, ttl)
+
         report = {
             "time_to_stop": float(ttl) if not np.isnan(ttl) else None,
             "peak_decel": float(decel),
             "peak_jerk": float(jerk),
             "verdict": verdict,
+            "behavior": behavior,
         }
 
         report_path = self.episode_dir / "report.json"

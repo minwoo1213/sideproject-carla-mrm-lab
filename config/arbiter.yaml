@@ -1,6 +1,15 @@
 arbiter:
   ros__parameters:
-    max_decel: 3.0
-    max_jerk: 5.0
-    comms_continue_sec: 2.0
+    # PROMPT_STOP: jerk-limited ramp to a full stop.
+    max_decel: 3.0            # m/s^2
+    max_jerk: 5.0             # m/s^3
+    # EMERGENCY_STOP: hard stop, no jerk cap (near friction-limit braking).
+    emergency_decel: 8.0      # m/s^2
+    # Per-maneuver continue speeds (the non-re-accel clamp caps these at v_cur).
+    reduced_speed: 6.0        # m/s  REDUCED / DEFERRED / LIMP
+    clear_speed: 4.0          # m/s  CLEAR_CONFLICT_ZONE
+    creep_speed: 1.0          # m/s  CREEP_TO_SHOULDER_EDGE
+    creep_lateral_w: 0.15     # rad/s  CREEP lateral nudge toward the shoulder
+    # Control loop + staleness guard.
     control_hz: 20.0
+    maneuver_timeout_sec: 0.5  # no maneuver within this while mode!=NOMINAL => brake

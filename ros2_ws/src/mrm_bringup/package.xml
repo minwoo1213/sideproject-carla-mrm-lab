@@ -13,7 +13,9 @@
   <exec_depend>mrm_fault_injector</exec_depend>
   <exec_depend>mrm_safety_monitor</exec_depend>
   <exec_depend>mrm_mode_manager</exec_depend>
+  <exec_depend>mrm_behavior</exec_depend>
   <exec_depend>mrm_arbiter</exec_depend>
+  <exec_depend>mrm_aeb</exec_depend>
   <exec_depend>mrm_evaluator</exec_depend>
   <exec_depend>mrm_comms_bridge</exec_depend>
   <exec_depend>launch</exec_depend>

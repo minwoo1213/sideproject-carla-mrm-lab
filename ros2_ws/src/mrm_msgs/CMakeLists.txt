@@ -8,6 +8,9 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/AdsMode.msg"
   "msg/InjectCmd.msg"
   "msg/Heartbeat.msg"
+  "msg/OddContext.msg"
+  "msg/MrmManeuver.msg"
+  "msg/CollisionRisk.msg"
   DEPENDENCIES std_msgs
 )
 ament_package()
